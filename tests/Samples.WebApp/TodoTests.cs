@@ -183,46 +183,175 @@ public class TodoTests
         Assert.Contains("id=\"todo-7\"", await client.GetStringAsync("/"));
     }
 
-#if !NET11_0_OR_GREATER
+    // Every unsafe endpoint, and form fields that make a request to any of them valid apart from antiforgery.
+    private static readonly string[] MutationPaths = ["/", "/1", "/1/complete", "/1/delete", "/reset"];
+
+    public static TheoryData<string> MutationPathData => [.. MutationPaths];
+
+    private static readonly (string Name, string Value)[] ValidFields = [("title", "Valid title"), ("isComplete", "true")];
+
     [Theory]
     [InlineData("/")]
     [InlineData("/1")]
-    [InlineData("/1/complete")]
-    [InlineData("/1/delete")]
-    [InlineData("/reset")]
-    public async Task Mutations_RejectMissingAntiforgeryTokens(string path)
+    public async Task Forms_RenderAntiforgeryTokensOnlyWhenTheRuntimeUsesThem(string path)
     {
         using var factory = new WebApplicationFactory<Program>();
         using var client = CreateClient(factory);
-        var rows = Rows(await client.GetStringAsync("/"));
 
-        using var response = await client.PostAsync(path, new FormUrlEncodedContent([new("title", "Must not be stored")]));
+        using var response = await client.GetAsync(path);
+
+        var forms = Regex.Matches(await response.Content.ReadAsStringAsync(),
+            """<form\b[^>]*\bmethod="post"[^>]*>.*?</form>""", RegexOptions.Singleline);
+        Assert.True(forms.Count >= 2, "Expected the page's post forms.");
+        var antiforgeryCookies = response.Headers.TryGetValues("Set-Cookie", out var cookies)
+            ? cookies.Where(cookie => cookie.StartsWith(".AspNetCore.Antiforgery.", StringComparison.Ordinal))
+            : [];
+#if NET11_0_OR_GREATER
+        Assert.All(forms, form => Assert.DoesNotContain(TokenField, form.Value));
+        Assert.Empty(antiforgeryCookies);
+#else
+        Assert.All(forms, form => Assert.Matches($"""<input type="hidden" name="{TokenField}" value="[^"]+" />""", form.Value));
+        Assert.Single(antiforgeryCookies);
+#endif
+    }
+
+#if !NET11_0_OR_GREATER
+    [Theory]
+    [MemberData(nameof(MutationPathData))]
+    public async Task Mutations_AcceptValidTokens(string path)
+    {
+        using var factory = new WebApplicationFactory<Program>();
+        using var client = CreateClient(factory);
+
+        using var response = await PostAsync(client, path, ValidFields);
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+    }
+
+    public static TheoryData<string, string> InvalidTokenCases()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (var path in MutationPaths)
+        {
+            foreach (var tokenCase in new[] { "missing", "invalid", "other session" })
+            {
+                data.Add(path, tokenCase);
+            }
+        }
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(InvalidTokenCases))]
+    public async Task Mutations_RejectMissingInvalidOrMismatchedTokensWithoutChangingData(string path, string tokenCase)
+    {
+        using var factory = new WebApplicationFactory<Program>();
+        using var client = CreateClient(factory);
+        var rows = await RowsAfterChangeAsync(client);
+        var fields = ValidFields.Select(field => new KeyValuePair<string, string>(field.Name, field.Value)).ToList();
+        switch (tokenCase)
+        {
+            case "invalid":
+                fields.Add(new(TokenField, "invalid-token"));
+                break;
+            case "other session":
+                // A token issued to another browser doesn't match this client's antiforgery cookie.
+                using (var otherClient = CreateClient(factory))
+                {
+                    fields.Add(new(TokenField, ReadToken(await otherClient.GetStringAsync("/"))));
+                }
+                break;
+        }
+
+        using var response = await client.PostAsync(path, new FormUrlEncodedContent(fields));
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal(rows, Rows(await client.GetStringAsync("/")));
     }
 #else
+    public static TheoryData<string, string?, string?> TrustedBrowserCases()
+    {
+        var data = new TheoryData<string, string?, string?>();
+        foreach (var path in MutationPaths)
+        {
+            data.Add(path, "same-origin", null);
+            data.Add(path, "none", null);
+            data.Add(path, null, "https://localhost");
+            data.Add(path, null, null);
+        }
+        return data;
+    }
+
     [Theory]
-    [InlineData("/")]
-    [InlineData("/1")]
-    [InlineData("/1/complete")]
-    [InlineData("/1/delete")]
-    [InlineData("/reset")]
-    public async Task Mutations_RejectCrossSiteRequests(string path)
+    [MemberData(nameof(TrustedBrowserCases))]
+    public async Task Mutations_AcceptTrustedBrowserHeaders(string path, string? fetchSite, string? origin)
     {
         using var factory = new WebApplicationFactory<Program>();
-        using var client = factory.CreateClient(new() { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
-        var rows = Rows(await client.GetStringAsync("/"));
-        client.DefaultRequestHeaders.Add("Sec-Fetch-Site", "cross-site");
-        client.DefaultRequestHeaders.Add("Origin", "https://attacker.example");
+        using var client = CreateHttpsClient(factory, fetchSite, origin);
 
-        using var response = await client.PostAsync(path, new FormUrlEncodedContent([new("title", "Must not be stored")]));
+        using var response = await PostAsync(client, path, ValidFields);
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+    }
+
+    public static TheoryData<string, string?, string> UntrustedBrowserCases()
+    {
+        var data = new TheoryData<string, string?, string>();
+        foreach (var path in MutationPaths)
+        {
+            data.Add(path, "cross-site", "https://attacker.example");
+            data.Add(path, "same-site", "https://other.localhost");
+            data.Add(path, null, "https://attacker.example");
+            data.Add(path, null, "http://localhost");
+            data.Add(path, null, "https://localhost:8443");
+        }
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(UntrustedBrowserCases))]
+    public async Task Mutations_RejectUntrustedBrowserHeadersWithoutChangingData(string path, string? fetchSite, string origin)
+    {
+        using var factory = new WebApplicationFactory<Program>();
+        using var client = CreateHttpsClient(factory, null, null);
+        var rows = await RowsAfterChangeAsync(client);
+        if (fetchSite is not null) { client.DefaultRequestHeaders.Add("Sec-Fetch-Site", fetchSite); }
+        client.DefaultRequestHeaders.Add("Origin", origin);
+
+        using var response = await PostAsync(client, path, ValidFields);
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         client.DefaultRequestHeaders.Clear();
         Assert.Equal(rows, Rows(await client.GetStringAsync("/")));
     }
+
+    private static HttpClient CreateHttpsClient(WebApplicationFactory<Program> factory, string? fetchSite, string? origin)
+    {
+        var client = factory.CreateClient(new() { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
+        if (fetchSite is not null) { client.DefaultRequestHeaders.Add("Sec-Fetch-Site", fetchSite); }
+        if (origin is not null) { client.DefaultRequestHeaders.Add("Origin", origin); }
+        return client;
+    }
 #endif
+
+    // Changes the seed data first so a rejected reset is distinguishable from an accepted one.
+    private static async Task<string[]> RowsAfterChangeAsync(HttpClient client)
+    {
+        using var created = await PostAsync(client, "/", ("title", "Added before the attempt"));
+        Assert.Equal(HttpStatusCode.Redirect, created.StatusCode);
+        // The first request consumes the one-time flash for the new row.
+        Assert.Contains("todo-flash", await client.GetStringAsync("/"));
+        var rows = Rows(await client.GetStringAsync("/"));
+        Assert.Equal(6, rows.Length);
+        return rows;
+    }
+
+    private static string ReadToken(string html)
+    {
+        var token = Regex.Match(html, $"""<input type="hidden" name="{TokenField}" value="(?<token>[^"]+)" />""");
+        Assert.True(token.Success, "Expected a hidden antiforgery token.");
+        return token.Groups["token"].Value;
+    }
 
     private static HttpClient CreateClient(WebApplicationFactory<Program> factory) =>
         factory.CreateClient(new() { AllowAutoRedirect = false });
@@ -231,10 +360,8 @@ public class TodoTests
     {
         var form = fields.Select(field => new KeyValuePair<string, string>(field.Name, field.Value)).ToList();
 #if !NET11_0_OR_GREATER
-        var token = Regex.Match(await client.GetStringAsync("/"),
-            $"""<input type="hidden" name="{TokenField}" value="(?<token>[^"]+)" />""");
-        Assert.True(token.Success, "Expected a hidden antiforgery token.");
-        form.Add(new(TokenField, token.Groups["token"].Value));
+        form.Add(new(TokenField, ReadToken(await client.GetStringAsync("/"))));
+
 #endif
         return await client.PostAsync(path, new FormUrlEncodedContent(form));
     }
