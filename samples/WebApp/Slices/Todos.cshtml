@@ -1,20 +1,88 @@
-@inherits DeepGenericTodosSliceBase<Models.Todo[]>
+@using RazorSlices.Samples.WebApp.Helpers
+@inherits DeepGenericTodosSliceBase<Models.TodosPage>
 @implements IUsesLayout<_Layout, LayoutModel>
 
 <h1 class="mt-5">Todos</h1>
-<table class="table">
-    <tr>
-        <th>Id</th>
-        <th>Title</th>
-        <th>Due by</th>
-        <th>Status</th>
-    </tr>
-    @foreach (var todo in Model)
-    {
-        @await RenderPartialAsync(_TodoRow.Create(todo))
-    }
+<table class="table align-middle todos">
+    <thead>
+        <tr>
+            <th scope="col">Id</th>
+            <th scope="col">Title</th>
+            <th scope="col">Due by</th>
+            <th scope="col">Status</th>
+            <th scope="col"><span class="visually-hidden">Actions</span></th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var todo in Model.Todos)
+        {
+            @await RenderPartialAsync(_TodoRow.Create(new(todo, Flash: todo.Id == Model.FlashTodoId)))
+        }
+    </tbody>
+    <tfoot>
+        @* Form controls in table cells are associated with the form after the table using the form attribute. *@
+        <tr class="todo-create">
+            <td><span class="todo-create-label">New</span></td>
+            <td>
+                <input form="todo-create" name="title" value="@NewTodo.Title" aria-label="Title"
+                       class="form-control form-control-sm@(NewTodo.TitleError is null ? null : " is-invalid")"
+                       placeholder="What needs doing?" autocomplete="off"
+                       required maxlength="@Models.TodoForm.TitleMaxLength" pattern=".*\S.*" title="Enter a title."
+                       aria-invalid="@(NewTodo.TitleError is null ? null : "true")"
+                       aria-describedby="@(NewTodo.TitleError is null ? null : "new-title-error")"
+                       autofocus="@(NewTodo.TitleError is not null)" />
+                @if (NewTodo.TitleError is { } titleError)
+                {
+                    <div id="new-title-error" class="invalid-feedback">@titleError</div>
+                }
+            </td>
+            <td>
+                <input form="todo-create" name="dueBy" type="date" value="@NewTodo.DueBy" aria-label="Due by"
+                       class="form-control form-control-sm@(NewTodo.DueByError is null ? null : " is-invalid")"
+                       aria-invalid="@(NewTodo.DueByError is null ? null : "true")"
+                       aria-describedby="@(NewTodo.DueByError is null ? null : "new-due-by-error")"
+                       autofocus="@(NewTodo.TitleError is null && NewTodo.DueByError is not null)" />
+                @if (NewTodo.DueByError is { } dueByError)
+                {
+                    <div id="new-due-by-error" class="invalid-feedback">@dueByError</div>
+                }
+            </td>
+            <td colspan="2">
+                <div class="todo-create-actions">
+                    <button form="todo-create" type="submit" class="btn btn-primary btn-sm">Save</button>
+                    <a href="/" class="todo-icon-btn" data-todo-cancel title="Cancel (Esc)" aria-label="Cancel">@Helpers.TodoHelpers.Icon(TodoIcon.Cancel)</a>
+                </div>
+            </td>
+        </tr>
+    </tfoot>
 </table>
+<form id="todo-create" method="post" action="/" data-todo-create class="@(NewTodo.IsValid ? null : "has-errors")">
+    @Helpers.TodoHelpers.FormToken(HttpContext)
+</form>
+
+<div class="todos-footer">
+    <span>Todos are kept in memory and shared by everyone using this app.</span>
+    <form method="post" action="/reset">
+        @Helpers.TodoHelpers.FormToken(HttpContext)
+        <button type="submit" class="btn btn-link btn-sm p-0 todos-reset">Reset data</button>
+    </form>
+</div>
 
 @functions {
-    public LayoutModel LayoutModel => new() { Title = $"Todos ({Model.Length})" };
+    private Models.TodoForm NewTodo => Model.NewTodo;
+
+    public LayoutModel LayoutModel => new() { Title = $"Todos ({Model.Todos.Count})" };
+
+    protected override Task ExecuteSectionAsync(string sectionName)
+    {
+        if (sectionName == "head")
+        {
+            <link href="css/todos.css" rel="stylesheet" />
+        }
+        else if (sectionName == "scripts")
+        {
+            <script src="js/todos.js"></script>
+        }
+        return Task.CompletedTask;
+    }
 }

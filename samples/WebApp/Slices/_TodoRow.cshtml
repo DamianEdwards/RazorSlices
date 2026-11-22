@@ -1,9 +1,28 @@
 @using RazorSlices.Samples.WebApp.Helpers
-@inherits RazorSlice<Models.Todo>
+@inherits RazorSlice<Models.TodoRow>
 
-<tr class="@(Model.IsComplete ? "complete" : null)">
-    <td>@Model.Id</td>
-    <td><a href="@Model.Id">@Model.Title</a></td>
-    <td>@Model.DueBy</td>
-    <td>@Helpers.TodoHelpers.TaskStatus(Model.IsComplete)</td>
+<tr id="todo-@Todo.Id" class="@RowClass">
+    <td>@Todo.Id</td>
+    <td><a href="@Todo.Id">@Todo.Title</a></td>
+    <td>@Todo.DueBy</td>
+    <td>@Helpers.TodoHelpers.TaskStatus(Todo.IsComplete)</td>
+    <td>
+        <div class="todo-actions">
+            @Helpers.TodoHelpers.CompleteToggle(Todo, HttpContext)
+            <a href="@Todo.Id" class="todo-icon-btn" title="Edit" aria-label="Edit: @Todo.Title">@Helpers.TodoHelpers.Icon(TodoIcon.Edit)</a>
+            @Helpers.TodoHelpers.DeleteButton(Todo, HttpContext)
+        </div>
+    </td>
 </tr>
+
+@functions {
+    private Models.Todo Todo => Model.Todo;
+
+    private string? RowClass => (Todo.IsComplete, Model.Flash) switch
+    {
+        (true, true) => "complete todo-flash",
+        (true, false) => "complete",
+        (false, true) => "todo-flash",
+        _ => null
+    };
+}

@@ -1,5 +1,4 @@
 using LibrarySlices = RazorSlices.Samples.RazorClassLibrary.Slices;
-using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using System.Text;
 
@@ -9,39 +8,44 @@ internal static class MapSlicesExtensions
 {
     public static IEndpointRouteBuilder MapSlices(this IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapGet("/lorem", () => Results.Redirect("/lorem-static"));
+        // Minimal endpoints
         endpoints.MapGet("/minimal", RazorSliceBase () => Minimal.Greeting.Create("<minimal>"));
         endpoints.MapGet("/minimal-partial", RazorSlice () => Slices.MinimalHost.Create());
+
+        // Tag Helpers endpoint
         endpoints.MapGet("/tag-helpers", RazorSlice () => Slices.TagHelpers.Demo.Create())
             .DisableResponseBuffering();
-        var tempDataEndpoints = endpoints.MapGroup("/tempdata");
+
+        // TempData endpoints
+        var tempDataEndpoints = endpoints.MapGroup("/tempdata")
 #if !NET11_0_OR_GREATER
-        tempDataEndpoints.WithAntiforgery();
+            .WithAntiforgery()
 #endif
-        tempDataEndpoints.WithTempData();
-        tempDataEndpoints.MapGet("", RazorSlice (TempData tempData, bool keep = false) =>
+            .WithTempData();
+        tempDataEndpoints.MapGet("", (TempData tempData, bool keep = false) =>
         {
             var message = tempData.Get<string>("message");
             if (keep) { tempData.Keep("message"); }
-            return Slices.TempDataDemo.Create(message);
+            return Results.RazorSlice<Slices.TempDataDemo, string?>(message);
         });
         tempDataEndpoints.MapPost("", (TempData tempData, [FromForm] string message) =>
         {
             tempData.Set("message", message);
-            return TypedResults.Redirect("/tempdata");
+            return TypedResults.LocalRedirect("/tempdata");
         });
 
+        // Lorem endpoints
+        endpoints.MapGet("/lorem", () => Results.LocalRedirect("/lorem-static"));
         endpoints.MapGet("/lorem-static", () =>
             Results.RazorSlice<Slices.Lorem.LoremStatic>());
         endpoints.MapGet("/lorem-dynamic", (int? paraCount, int? paraLength) =>
-            Results.RazorSlice<Slices.Lorem.LoremDynamic, LoremParams>(new LoremParams(paraCount, paraLength)));
+            Results.RazorSlice<Slices.Lorem.LoremDynamic, LoremParams>(new (paraCount, paraLength)));
         endpoints.MapGet("/lorem-formattable", (int? paraCount, int? paraLength) =>
-            Results.RazorSlice<Slices.Lorem.LoremFormattable, LoremParams>(new LoremParams(paraCount, paraLength)));
+            Results.RazorSlice<Slices.Lorem.LoremFormattable, LoremParams>(new (paraCount, paraLength)));
         endpoints.MapGet("/lorem-htmlcontent", (bool? encode) =>
-            Results.RazorSlice<Slices.Lorem.LoremHtmlContent, HtmlContentParams>(new HtmlContentParams(encode)));
+            Results.RazorSlice<Slices.Lorem.LoremHtmlContent, HtmlContentParams>(new (encode)));
         endpoints.MapGet("/lorem-injectableproperties", (int? paraCount, int? paraLength) =>
-            Results.RazorSlice<Slices.Lorem.LoremInjectableProperties, LoremParams>(new LoremParams(paraCount, paraLength)));
-
+            Results.RazorSlice<Slices.Lorem.LoremInjectableProperties, LoremParams>(new (paraCount, paraLength)));
         endpoints.MapGet("/lorem-stream", async (HttpResponse httpResponse) =>
         {
             var slice = Slices.Lorem.LoremStatic.Create();
@@ -50,6 +54,8 @@ internal static class MapSlicesExtensions
             httpResponse.ContentType = "text/html; charset=utf-8";
             await slice.RenderAsync(httpResponse.Body);
         });
+
+        // Misc. endpoints
         endpoints.MapGet("/encoding", () => Results.RazorSlice<Slices.Encoding>());
         endpoints.MapGet("/attribute-rendering", () => Results.RazorSlice<Slices.AttributeRendering>());
         endpoints.MapGet("/streaming", () => Results.RazorSlice<Slices.Streaming>())
@@ -73,16 +79,7 @@ internal static class MapSlicesExtensions
             await slice.RenderAsync(stringBuilder);
             return Results.Ok(new ResultDto(stringBuilder.ToString()));
         });
-
         endpoints.MapGet("/nested", () => Results.RazorSlice<Slices.Nested, Models.Todo.Nested>(new Models.Todo.Nested { Extra = "Test" }));
-        endpoints.MapGet("/", () => Results.RazorSlice<Slices.Todos, Models.Todo[]>(Models.Todos.AllTodos));
-        endpoints.MapGet("/{id:int}", Results<RazorSlice, NotFound> (int id) =>
-        {
-            var todo = Models.Todos.AllTodos.FirstOrDefault(t => t.Id == id);
-            return todo is not null
-                ? TypedResults.RazorSlice<Slices.Todo, Models.Todo>(todo)
-                : TypedResults.NotFound();
-        });
 
         return endpoints;
     }
