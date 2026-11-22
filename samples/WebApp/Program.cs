@@ -17,6 +17,7 @@ builder.Services.AddWebEncoders();
 builder.Services.AddRazorSlicesTagHelpers();
 builder.Services.AddSingleton<LoremService>();
 builder.Services.AddSingleton<HtmxTodoStore>();
+builder.Services.AddSingleton<TodosDb>();
 builder.Services.AddRazorSliceTempData();
 #if !NET11_0_OR_GREATER
 builder.Services.AddAntiforgery();
@@ -58,6 +59,7 @@ if (app.Environment.IsDevelopment())
 }
 
 app.MapSlices();
+app.MapTodoRoutes();
 app.MapHtmxTodoRoutes();
 
 Console.WriteLine($"RuntimeFeature.IsDynamicCodeSupported = {RuntimeFeature.IsDynamicCodeSupported}");

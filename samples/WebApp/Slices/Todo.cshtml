@@ -1,21 +1,69 @@
-﻿@using Microsoft.AspNetCore.Html
-
+@using RazorSlices.Samples.WebApp.Helpers
 @inherits TodoSliceBase
 @implements IUsesLayout<_Layout, LayoutModel>
 
 <a href="/">Back to all todos</a>
-<h1 class="mt-5">@Title(Model)</h1>
-@if (Model.DueBy is { } dueBy)
-{
-    <div class="text-muted">Due by @dueBy</div>
-}
-@if (Model.IsComplete)
-{
-    <div class="text-muted">Completed</div>
-}
+<h1 class="mt-5 mb-4">@Title(Model.Todo)</h1>
+
+<form id="todo-edit" method="post" action="/@Model.Todo.Id">
+    @Helpers.TodoHelpers.FormToken(HttpContext)
+    <div class="mb-3">
+        <label for="title" class="form-label">Title</label>
+        <input id="title" name="title" value="@Form.Title" autocomplete="off"
+               class="form-control@(Form.TitleError is null ? null : " is-invalid")"
+               required maxlength="@Models.TodoForm.TitleMaxLength" pattern=".*\S.*" title="Enter a title."
+               aria-invalid="@(Form.TitleError is null ? null : "true")"
+               aria-describedby="@(Form.TitleError is null ? null : "title-error")"
+               autofocus="@(Form.TitleError is not null)" />
+        @if (Form.TitleError is { } titleError)
+        {
+            <div id="title-error" class="invalid-feedback">@titleError</div>
+        }
+    </div>
+    <div class="mb-3">
+        <label for="dueBy" class="form-label">Due by</label>
+        <input id="dueBy" name="dueBy" type="date" value="@Form.DueBy"
+               class="form-control todo-date@(Form.DueByError is null ? null : " is-invalid")"
+               aria-invalid="@(Form.DueByError is null ? null : "true")"
+               aria-describedby="@(Form.DueByError is null ? null : "due-by-error")"
+               autofocus="@(Form.TitleError is null && Form.DueByError is not null)" />
+        @if (Form.DueByError is { } dueByError)
+        {
+            <div id="due-by-error" class="invalid-feedback">@dueByError</div>
+        }
+    </div>
+    <div class="form-check mb-4">
+        <input id="isComplete" name="isComplete" type="checkbox" value="true" class="form-check-input"
+               checked="@Form.IsComplete" />
+        <label for="isComplete" class="form-check-label">Completed</label>
+    </div>
+</form>
+@* The delete form can't be nested in the edit form, so the edit form's buttons use the form attribute. *@
+<div class="d-flex align-items-center gap-2">
+    <button form="todo-edit" type="submit" class="btn btn-primary">Save</button>
+    <a href="/" class="btn btn-outline-secondary">Cancel</a>
+    <div class="ms-auto">
+        @Helpers.TodoHelpers.DeleteButton(Model.Todo, HttpContext, showLabel: true)
+    </div>
+</div>
 
 @functions {
-    public LayoutModel LayoutModel => new() { Title = Title(Model) };
+    private Models.TodoForm Form => Model.Form;
+
+    public LayoutModel LayoutModel => new() { Title = Title(Model.Todo) };
 
     static string Title(Models.Todo todo) => $"Todo {todo.Id}: {todo.Title}";
+
+    protected override Task ExecuteSectionAsync(string sectionName)
+    {
+        if (sectionName == "head")
+        {
+            <link href="css/todos.css" rel="stylesheet" />
+        }
+        else if (sectionName == "scripts")
+        {
+            <script src="js/todos.js"></script>
+        }
+        return Task.CompletedTask;
+    }
 }

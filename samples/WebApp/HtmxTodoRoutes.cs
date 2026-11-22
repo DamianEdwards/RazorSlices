@@ -1,4 +1,3 @@
-using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Mvc;
 using RazorSlices.Samples.WebApp.Models;
 using RazorSlices.Samples.WebApp.Services;
@@ -19,7 +18,7 @@ internal static class HtmxTodoRoutes
         todos.MapPost("/", Create);
         todos.MapPut("/{id:int}", SetComplete);
         todos.MapDelete("/{id:int}", Delete)
-            .WithMetadata(new RequireAntiforgeryTokenAttribute());
+            .RequireAntiforgery();
 
         return endpoints;
     }
