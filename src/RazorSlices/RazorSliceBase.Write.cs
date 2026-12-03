@@ -285,6 +285,9 @@ public partial class RazorSliceBase
         where T : IHtmlContent
     {
 #pragma warning disable CA2000 // Dispose objects before losing scope: Utf8PipeTextWriter is returned to the pool in the finally block
+        // Inside a templated Razor delegate _textWriter is the delegate's writer, which the caller still owns.
+        // Only a writer rented here is flushed and returned to the pool.
+        var rentedWriter = _textWriter is null;
         TextWriter textWriter = _textWriter ?? Utf8PipeTextWriter.Get(_pipeWriter!);
 #pragma warning restore CA2000
         var faulted = false;
@@ -370,7 +373,7 @@ public partial class RazorSliceBase
         }
         finally
         {
-            if (textWriter is Utf8PipeTextWriter utf8PipeTextWriter)
+            if (rentedWriter && textWriter is Utf8PipeTextWriter utf8PipeTextWriter)
             {
                 if (!faulted)
                 {
