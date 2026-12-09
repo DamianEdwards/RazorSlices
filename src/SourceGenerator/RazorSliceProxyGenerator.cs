@@ -35,38 +35,34 @@ internal class RazorSliceProxyGenerator : IIncrementalGenerator
         // (string assemblyName, (string rootNamespace     , (string projectDirectory, bool useRecords)))
         var projectInfo = assemblyName.Combine(rootNamespace.Combine(projectDirectory.Combine(useRecords)));
 
-        // Collect all .cshtml files (both slices and _ViewImports)
+        // Collect all .cshtml files (slices, helpers, and _ViewImports) along with their MSBuild metadata
         var allCshtmlFiles = context.AdditionalTextsProvider
-            .Where(text => text.Path.EndsWith(".cshtml", StringComparison.OrdinalIgnoreCase));
-
-        // Filter to only slice files (GenerateRazorSlice=true)
-        var sliceTexts = allCshtmlFiles
+            .Where(static text => text.Path.EndsWith(".cshtml", StringComparison.OrdinalIgnoreCase))
             .Combine(context.AnalyzerConfigOptionsProvider)
-            .Select((pair, _) =>
+            .Select(static (pair, _) =>
             {
                 var (additionalText, optionsProvider) = pair;
                 var textOptions = optionsProvider.GetOptions(additionalText);
                 var generateSlice = textOptions.TryGetValue("build_metadata.RazorGenerate.GenerateRazorSlice", out var generateRazorSliceValue)
                                         && bool.TryParse(generateRazorSliceValue, out var result) && result;
+                var targetPath = textOptions.TryGetValue("build_metadata.AdditionalFiles.TargetPath", out var encodedTargetPath)
+                    ? DecodeTargetPath(encodedTargetPath)
+                    : null;
 
-                return (additionalText, generateSlice);
-            })
-            .Where(file => file.generateSlice)
-            .Select((file, _) => file.additionalText);
+                return new RazorSourceFile(additionalText, generateSlice, targetPath);
+            });
 
-        // Combine: projectInfo + sliceTexts + allCshtmlFiles (for _ViewImports) + compilation
+        // Combine: projectInfo + allCshtmlFiles + compilation
         // NOTE: Combining with CompilationProvider means Execute re-runs on every C# source change.
         // A future optimization could separate .cshtml parsing into an earlier equatable pipeline
         // stage, so only type resolution runs when the compilation changes.
         var combined = projectInfo
-            .Combine(sliceTexts.Collect())
             .Combine(allCshtmlFiles.Collect())
             .Combine(context.CompilationProvider);
 
         context.RegisterSourceOutput(combined, static (spc, pair) =>
         {
-            var projectInfo = pair.Left.Left.Left;
-            var sliceTexts = pair.Left.Left.Right;
+            var projectInfo = pair.Left.Left;
             var allCshtmlFiles = pair.Left.Right;
             var compilation = pair.Right;
 
@@ -75,7 +71,6 @@ internal class RazorSliceProxyGenerator : IIncrementalGenerator
                 projectInfo.Right.Left,
                 projectInfo.Right.Right.Left,
                 projectInfo.Right.Right.Right,
-                sliceTexts,
                 allCshtmlFiles,
                 compilation);
         });
@@ -87,8 +82,7 @@ internal class RazorSliceProxyGenerator : IIncrementalGenerator
         string? rootNamespace,
         string? projectDirectory,
         bool useRecords,
-        ImmutableArray<AdditionalText> sliceTexts,
-        ImmutableArray<AdditionalText> allCshtmlFiles,
+        ImmutableArray<RazorSourceFile> allCshtmlFiles,
         Compilation compilation)
     {
         if (string.IsNullOrEmpty(rootNamespace) || string.IsNullOrEmpty(projectDirectory))
@@ -97,18 +91,27 @@ internal class RazorSliceProxyGenerator : IIncrementalGenerator
             return;
         }
 
-        var distinctTexts = allCshtmlFiles.Where(static file =>
-            !string.Equals(Path.GetFileName(file.Path), "_ViewImports.cshtml", StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(Path.GetFileName(file.Path), "_ViewStart.cshtml", StringComparison.OrdinalIgnoreCase)).Distinct();
+        var distinctFiles = allCshtmlFiles.Distinct().ToImmutableArray();
+        var candidateFiles = new List<(RazorSourceFile File, string RelativeFilePath, string RelativeDirectoryPath, string LogicalFileName)>();
+        foreach (var file in distinctFiles)
+        {
+            var relativeFilePath = GetLogicalRelativePath(file, projectDirectory!);
+            SplitLogicalPath(relativeFilePath, out var relativeDirectoryPath, out var logicalFileName);
+            if (!string.Equals(logicalFileName, "_ViewImports.cshtml", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(logicalFileName, "_ViewStart.cshtml", StringComparison.OrdinalIgnoreCase))
+            {
+                candidateFiles.Add((file, relativeFilePath, relativeDirectoryPath, logicalFileName));
+            }
+        }
 
-        if (!distinctTexts.Any())
+        if (candidateFiles.Count == 0)
         {
             // Nothing to do yet
             return;
         }
 
-        // Build _ViewImports map once for all slices
-        var viewImportsMap = ViewImportsResolver.BuildViewImportsMap(allCshtmlFiles);
+        // Build _ViewImports map once for all slices using logical project-relative directories
+        var viewImportsMap = ViewImportsResolver.BuildViewImportsMap(distinctFiles, projectDirectory!);
 
         HashSet<string> generatedClasses = [];
         var generatedProxy = false;
@@ -122,15 +125,12 @@ internal class RazorSliceProxyGenerator : IIncrementalGenerator
         codeBuilder.AppendLine("#nullable enable");
         codeBuilder.AppendLine();
 
-        foreach (var file in distinctTexts)
+        foreach (var (file, relativeFilePath, relativeDirectoryPath, logicalFileName) in candidateFiles)
         {
-            var fileName = Path.GetFileNameWithoutExtension(file.Path);
-            var directory = Path.GetDirectoryName(file.Path);
-            var relativeFilePath = PathUtils.GetRelativePath(projectDirectory!, file.Path);
-            var relativeDirectoryPath = PathUtils.GetRelativePath(projectDirectory!, directory);
-            var subNamespace = relativeDirectoryPath == "."
+            var fileName = Path.GetFileNameWithoutExtension(logicalFileName);
+            var subNamespace = string.IsNullOrEmpty(relativeDirectoryPath)
                 ? ""
-                : relativeDirectoryPath.Replace(Path.DirectorySeparatorChar, '.');
+                : relativeDirectoryPath.Replace('/', '.');
 
             var className = fileName;
 
@@ -149,26 +149,27 @@ internal class RazorSliceProxyGenerator : IIncrementalGenerator
                 ? rootNamespace
                 : $"{rootNamespace}.{subNamespace}";
 
-            var helperSource = file.GetText(context.CancellationToken);
-            if (helperSource is not null)
+            var sourceText = file.Text.GetText(context.CancellationToken);
+            ResolvedDirectives? resolvedDirectives = sourceText is not null
+                ? ViewImportsResolver.ResolveDirectives(relativeDirectoryPath, viewImportsMap, sourceText)
+                : null;
+
+            if (resolvedDirectives is { } helperDirectives &&
+                RazorSliceHelperGenerator.IsHelper(helperDirectives, compilation, rootNamespace!))
             {
-                var helperDirectives = ViewImportsResolver.ResolveDirectives(file.Path, projectDirectory!, viewImportsMap, helperSource);
-                if (RazorSliceHelperGenerator.IsHelper(helperDirectives, compilation, rootNamespace!))
+                if (!generatedClasses.Add($"{fullNamespace}.{className}"))
                 {
-                    if (!generatedClasses.Add($"{fullNamespace}.{className}"))
-                    {
-                        context.ReportDiagnostic(Diagnostic.Create(RazorSliceHelperGenerator.InvalidContract,
-                            Location.Create(file.Path, default, default), $"Duplicate helper/proxy name '{fullNamespace}.{className}'"));
-                        continue;
-                    }
-                    var helperType = string.IsNullOrEmpty(subNamespaceAsClassName) ? className : $"{subNamespaceAsClassName}_{className}";
-                    RazorSliceHelperGenerator.Generate(context, file, helperDirectives, compilation,
-                        fullNamespace!, className, $"global::{helperDirectives.NamespaceDirective ?? "AspNetCoreGeneratedDocument"}.{helperType}",
-                        rootNamespace!);
+                    context.ReportDiagnostic(Diagnostic.Create(RazorSliceHelperGenerator.InvalidContract,
+                        Location.Create(file.Text.Path, default, default), $"Duplicate helper/proxy name '{fullNamespace}.{className}'"));
                     continue;
                 }
+                var helperType = string.IsNullOrEmpty(subNamespaceAsClassName) ? className : $"{subNamespaceAsClassName}_{className}";
+                RazorSliceHelperGenerator.Generate(context, file.Text, helperDirectives, compilation,
+                    fullNamespace!, className, $"global::{helperDirectives.NamespaceDirective ?? "AspNetCoreGeneratedDocument"}.{helperType}",
+                    rootNamespace!);
+                continue;
             }
-            if (!sliceTexts.Contains(file))
+            if (!file.GenerateSlice)
             {
                 continue;
             }
@@ -193,17 +194,13 @@ internal class RazorSliceProxyGenerator : IIncrementalGenerator
                 generatedProxy = true;
 
                 // Resolve directives (including _ViewImports hierarchy)
-                var sourceText = file.GetText();
                 string? resolvedModelType = null;
                 bool hasModel = false;
 
                 var templateNameSpace = "AspNetCoreGeneratedDocument";
-                ResolvedDirectives? resolvedDirectives = null;
 
-                if (sourceText is not null)
+                if (resolvedDirectives is { } directives)
                 {
-                    var directives = ViewImportsResolver.ResolveDirectives(file.Path, projectDirectory!, viewImportsMap, sourceText);
-                    resolvedDirectives = directives;
 
                     if (directives.InheritsDirective is not null)
                     {
@@ -264,7 +261,7 @@ internal class RazorSliceProxyGenerator : IIncrementalGenerator
                 if (minimal && resolvedDirectives is { } minimalDirectives &&
                     GetUnsupportedMinimalFeature(minimalDirectives, compilation, rootNamespace!) is { } unsupported)
                 {
-                    context.ReportDiagnostic(Diagnostic.Create(UnsupportedMinimalFeature, Location.Create(file.Path, default, default), unsupported));
+                    context.ReportDiagnostic(Diagnostic.Create(UnsupportedMinimalFeature, Location.Create(file.Text.Path, default, default), unsupported));
                     continue;
                 }
                 var sliceBase = minimal ? "RazorSliceBase" : "RazorSlice";
@@ -277,7 +274,7 @@ internal class RazorSliceProxyGenerator : IIncrementalGenerator
                     if (activation is null)
                     {
                         context.ReportDiagnostic(Diagnostic.Create(RazorSliceActivationGenerator.RuntimeFallback,
-                            Location.Create(file.Path, default, default), reason));
+                            Location.Create(file.Text.Path, default, default), reason));
                     }
                 }
                 var activationArgument = activation is null ? "" : ", __Activation";
@@ -392,6 +389,119 @@ internal class RazorSliceProxyGenerator : IIncrementalGenerator
         static bool IsLayout(INamedTypeSymbol contract)
         {
             return contract.Name == "IUsesLayout" && contract.ContainingNamespace.ToDisplayString() == "RazorSlices";
+        }
+    }
+
+    internal static string? DecodeTargetPath(string? encodedTargetPath)
+    {
+        if (encodedTargetPath is null || string.IsNullOrWhiteSpace(encodedTargetPath))
+        {
+            return null;
+        }
+
+        string decoded;
+        try
+        {
+            decoded = Encoding.UTF8.GetString(Convert.FromBase64String(encodedTargetPath));
+        }
+        catch (FormatException)
+        {
+            decoded = encodedTargetPath;
+        }
+
+        return NormalizeLogicalRelativePath(decoded);
+    }
+
+    internal static string? NormalizeLogicalRelativePath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        var trimmed = path.Trim();
+        if (Path.IsPathRooted(trimmed) || (trimmed.Length >= 2 && trimmed[1] == ':' && char.IsLetter(trimmed[0])))
+        {
+            return null;
+        }
+
+        var segments = new List<string>();
+        foreach (var segment in trimmed.Replace('\\', '/').Split('/'))
+        {
+            if (segment.Length == 0 || segment == ".")
+            {
+                continue;
+            }
+
+            if (segment == "..")
+            {
+                return null;
+            }
+
+            segments.Add(segment);
+        }
+
+        return segments.Count == 0 ? null : string.Join("/", segments);
+    }
+
+    internal static string GetLogicalRelativePath(RazorSourceFile file, string projectDirectory)
+    {
+        if (file.TargetPath is not null)
+        {
+            return file.TargetPath;
+        }
+
+        var normalized = PathUtils.GetRelativePath(projectDirectory, file.Text.Path).Replace('\\', '/');
+        while (normalized.StartsWith("./", StringComparison.Ordinal))
+        {
+            normalized = normalized.Substring(2);
+        }
+
+        return normalized;
+    }
+
+    internal static void SplitLogicalPath(string logicalRelativePath, out string logicalDirectory, out string logicalFileName)
+    {
+        var lastSlash = logicalRelativePath.LastIndexOf('/');
+        if (lastSlash >= 0)
+        {
+            logicalDirectory = logicalRelativePath.Substring(0, lastSlash);
+            logicalFileName = logicalRelativePath.Substring(lastSlash + 1);
+        }
+        else
+        {
+            logicalDirectory = "";
+            logicalFileName = logicalRelativePath;
+        }
+    }
+}
+
+internal readonly struct RazorSourceFile(AdditionalText text, bool generateSlice, string? targetPath) : IEquatable<RazorSourceFile>
+{
+    public AdditionalText Text { get; } = text;
+    public bool GenerateSlice { get; } = generateSlice;
+    public string? TargetPath { get; } = targetPath;
+
+    public bool Equals(RazorSourceFile other)
+    {
+        return EqualityComparer<AdditionalText>.Default.Equals(Text, other.Text)
+            && GenerateSlice == other.GenerateSlice
+            && string.Equals(TargetPath, other.TargetPath, StringComparison.Ordinal);
+    }
+
+    public override bool Equals(object obj)
+    {
+        return obj is RazorSourceFile other && Equals(other);
+    }
+
+    public override int GetHashCode()
+    {
+        unchecked
+        {
+            var hash = Text is null ? 0 : EqualityComparer<AdditionalText>.Default.GetHashCode(Text);
+            hash = (hash * 397) ^ GenerateSlice.GetHashCode();
+            hash = (hash * 397) ^ (TargetPath is null ? 0 : StringComparer.Ordinal.GetHashCode(TargetPath));
+            return hash;
         }
     }
 }
