@@ -8,7 +8,7 @@
     "jquery": "^3.6.3"
   },
   "devDependencies": {
-    "eslint": "^8.35.0"
+    "eslint": "^10.16.0"
   },
   "scripts": {
     "copyclientlibs": "node ./Build/copy-client-libs.js",
