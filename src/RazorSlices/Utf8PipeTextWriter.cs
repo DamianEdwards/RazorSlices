@@ -19,6 +19,7 @@ internal sealed class Utf8PipeTextWriter : TextWriter
     private PipeWriter? _pipeWriter;
     private Memory<byte> _memory;
     private int _memoryUsed;
+    private bool _retained;
 
 #if DEBUG
     private bool _inUse;
@@ -47,6 +48,12 @@ internal sealed class Utf8PipeTextWriter : TextWriter
 
     public static void Return(Utf8PipeTextWriter writer)
     {
+        if (writer._retained)
+        {
+            // A rejected callback may still write through this writer; leave it attached to its pipe and unpooled.
+            return;
+        }
+
         _cachedInstance = writer;
 
         writer._memory = Memory<byte>.Empty;
@@ -57,6 +64,11 @@ internal sealed class Utf8PipeTextWriter : TextWriter
         writer._inUse = false;
 #endif
     }
+
+    /// <summary>
+    /// Permanently excludes this writer from the pool, regardless of which caller later tries to return it.
+    /// </summary>
+    public void MarkRetained() => _retained = true;
 
     [MemberNotNull(nameof(_pipeWriter))]
     public void SetWriter(PipeWriter pipeWriter)

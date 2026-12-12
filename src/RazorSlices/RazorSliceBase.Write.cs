@@ -291,7 +291,6 @@ public partial class RazorSliceBase
         TextWriter textWriter = _textWriter ?? Utf8PipeTextWriter.Get(_pipeWriter!);
 #pragma warning restore CA2000
         var faulted = false;
-        var returnWriter = true;
 
         try
         {
@@ -304,8 +303,9 @@ public partial class RazorSliceBase
 
                 if (!actionResult.IsCompleted)
                 {
-                    // The rejected callback can still hold this writer. Never pool it for another render.
-                    returnWriter = false;
+                    // The rejected callback can still hold this writer, which may be borrowed from an enclosing
+                    // WriteHtml call. Mark the writer itself so no owner pools it for another render.
+                    (textWriter as Utf8PipeTextWriter)?.MarkRetained();
                     _ = actionResult.ContinueWith(static task => { _ = task.Exception; },
                         CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
                         TaskScheduler.Default);
@@ -379,10 +379,7 @@ public partial class RazorSliceBase
                 {
                     utf8PipeTextWriter.Flush();
                 }
-                if (returnWriter)
-                {
-                    Utf8PipeTextWriter.Return(utf8PipeTextWriter);
-                }
+                Utf8PipeTextWriter.Return(utf8PipeTextWriter);
             }
         }
 
