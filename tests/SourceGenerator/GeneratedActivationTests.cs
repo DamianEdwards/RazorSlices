@@ -196,6 +196,54 @@ public class GeneratedActivationTests
         Assert.DoesNotContain(diagnostics, static diagnostic => diagnostic.Id == "CS8785");
     }
 
+    [Fact]
+    public void LinkedSliceInheritsInjectionsFromLogicalViewImportsHierarchy()
+    {
+        var rootDirectory = Path.GetFullPath("LinkedActivationRoot");
+        var projectDirectory = Path.Combine(rootDirectory, "App");
+        var externalPage = Path.Combine(rootDirectory, "External", "ExternalPage.cshtml");
+        var options = new CSharpParseOptions(LanguageVersion.Preview);
+        var source = """
+            using RazorSlices;
+            using TestApp;
+            namespace TestApp
+            {
+                public class Service { }
+                public class Alternate { }
+            }
+            namespace AspNetCoreGeneratedDocument
+            {
+                internal sealed class Slices_Page : RazorSlice
+                {
+                    public Alternate Value { get; private set; } = null!;
+                    public override System.Threading.Tasks.Task ExecuteAsync() => System.Threading.Tasks.Task.CompletedTask;
+                }
+            }
+            """;
+        var input = CSharpCompilation.Create("ActivationTests", [CSharpSyntaxTree.ParseText(source, options)], References,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+        AdditionalText[] files =
+        [
+            new Text(Path.Combine(projectDirectory, "_ViewImports.cshtml"), "@using RazorSlices\n@using TestApp\n@inherits RazorSlice\n@inject Service Value"),
+            new Text(Path.Combine(projectDirectory, "Slices", "_ViewImports.cshtml"), "@inject Alternate Value"),
+            new Text(externalPage, "<p>linked page</p>")
+        ];
+        var targetPaths = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [externalPage] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Slices/Page.cshtml"))
+        };
+        GeneratorDriver driver = CSharpGeneratorDriver.Create([new RazorSliceProxyGenerator().AsSourceGenerator()],
+            files, options, new OptionsProvider(projectDirectory, targetPaths));
+        driver = driver.RunGeneratorsAndUpdateCompilation(input, out var output, out var diagnostics);
+
+        Assert.Empty(diagnostics);
+        Assert.Empty(output.GetDiagnostics().Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error));
+        var code = string.Join("\n", driver.GetRunResult().GeneratedTrees.Select(static tree => tree.ToString()));
+        Assert.Contains("namespace TestApp.Slices", code);
+        Assert.Contains("GetRequiredService<global::TestApp.Alternate>(services)", code);
+        Assert.DoesNotContain("GetRequiredService<global::TestApp.Service>(services)", code);
+    }
+
     private static (string Code, ImmutableArray<Diagnostic> Diagnostics) Generate(
         string imports = "", string child = "", string members = "", string inherits = "RazorSlice",
         string custom = "", bool nullable = true, bool features = false)
@@ -256,7 +304,9 @@ public class GeneratedActivationTests
             return values.TryGetValue(key, out value!);
         }
     }
-    private sealed class OptionsProvider(string directory) : AnalyzerConfigOptionsProvider
+    private sealed class OptionsProvider(
+        string directory,
+        Dictionary<string, string>? targetPaths = null) : AnalyzerConfigOptionsProvider
     {
         public override AnalyzerConfigOptions GlobalOptions { get; } = new Options(new()
         {
@@ -270,10 +320,15 @@ public class GeneratedActivationTests
 
         public override AnalyzerConfigOptions GetOptions(AdditionalText text)
         {
-            return new Options(new()
+            var values = new Dictionary<string, string>
             {
                 ["build_metadata.RazorGenerate.GenerateRazorSlice"] = (!text.Path.EndsWith("_ViewImports.cshtml", StringComparison.Ordinal)).ToString()
-            });
+            };
+            if (targetPaths is not null && targetPaths.TryGetValue(text.Path, out var targetPath))
+            {
+                values["build_metadata.AdditionalFiles.TargetPath"] = targetPath;
+            }
+            return new Options(values);
         }
     }
 }

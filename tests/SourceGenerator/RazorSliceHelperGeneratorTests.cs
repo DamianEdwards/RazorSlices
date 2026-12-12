@@ -97,6 +97,38 @@ public class RazorSliceHelperGeneratorTests
         Assert.Equal(2, result.Sources.Length);
     }
 
+    [Fact]
+    public void LinkedHelperUsesTargetPathForNamespaceAndImplementationType()
+    {
+        var rootDirectory = Path.GetFullPath("LinkedHelperRoot");
+        var projectDirectory = Path.Combine(rootDirectory, "App");
+        var externalPath = Path.Combine(rootDirectory, "Shared", "ExternalHelpers.cshtml");
+        var options = new CSharpParseOptions(LanguageVersion.Preview);
+        var input = CSharpCompilation.Create("Helpers",
+            [CSharpSyntaxTree.ParseText("#nullable enable\npublic interface IHelpers { void Render(); }", options)], References,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+        AdditionalText[] files =
+        [
+            new Text(externalPath, "@using RazorSlices\n@inherits RazorSliceHelpers\n@implements IHelpers\n")
+        ];
+        var targetPaths = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [externalPath] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Helpers/LinkedHelpers.cshtml"))
+        };
+        GeneratorDriver driver = CSharpGeneratorDriver.Create([new RazorSliceProxyGenerator().AsSourceGenerator()],
+            files, options, new OptionsProvider(projectDirectory, generateSlice: false, targetPaths));
+        driver = driver.RunGeneratorsAndUpdateCompilation(input, out _, out var diagnostics);
+
+        Assert.Empty(diagnostics);
+        var sources = driver.GetRunResult().GeneratedTrees.Select(static tree => tree.ToString()).ToArray();
+        Assert.Equal(2, sources.Length);
+        var joined = string.Join("\n", sources);
+        Assert.Contains("namespace HelperProject.Helpers;", joined);
+        Assert.Contains("public readonly struct LinkedHelpersRenderer", joined);
+        Assert.Contains("global::AspNetCoreGeneratedDocument.Helpers_LinkedHelpers", joined);
+        Assert.DoesNotContain("ExternalHelpers", joined);
+    }
+
     [Theory]
     [InlineData("Write(42);", false)]
     [InlineData("Write(Html);", true)]
@@ -179,7 +211,10 @@ public class RazorSliceHelperGeneratorTests
             return values.TryGetValue(key, out value!);
         }
     }
-    private sealed class OptionsProvider(string directory, bool generateSlice) : AnalyzerConfigOptionsProvider
+    private sealed class OptionsProvider(
+        string directory,
+        bool generateSlice,
+        Dictionary<string, string>? targetPaths = null) : AnalyzerConfigOptionsProvider
     {
         public override AnalyzerConfigOptions GlobalOptions { get; } = new Options(new()
         {
@@ -193,10 +228,15 @@ public class RazorSliceHelperGeneratorTests
 
         public override AnalyzerConfigOptions GetOptions(AdditionalText textFile)
         {
-            return new Options(new()
+            var values = new Dictionary<string, string>
             {
                 ["build_metadata.RazorGenerate.GenerateRazorSlice"] = generateSlice ? "true" : "false"
-            });
+            };
+            if (targetPaths is not null && targetPaths.TryGetValue(textFile.Path, out var targetPath))
+            {
+                values["build_metadata.AdditionalFiles.TargetPath"] = targetPath;
+            }
+            return new Options(values);
         }
     }
 }

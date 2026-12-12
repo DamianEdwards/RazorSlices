@@ -44,6 +44,88 @@ public class RazorSliceProxyGeneratorTests
         Assert.Contains(compilation.GetDiagnostics(), d => d.Id == "CS0122");
     }
 
+    [Theory]
+    [InlineData("Slices/Sub/LinkedHello.cshtml", "Slices/Sub/_ViewImports.cshtml")]
+    [InlineData("Slices\\Sub\\LinkedHello.cshtml", "Slices\\Sub\\_ViewImports.cshtml")]
+    public void Proxy_UsesTargetPathForOutOfTreeLinkedSlicesAndViewImports(string targetPath, string importTargetPath)
+    {
+        var rootDirectory = Path.GetFullPath("LinkedTestRoot");
+        var projectDirectory = Path.Combine(rootDirectory, "App");
+        var externalDirectory = Path.Combine(rootDirectory, "External");
+        var source = """
+            #nullable enable
+            namespace RazorSlices
+            {
+                public abstract class RazorSlice { }
+                public abstract class RazorSlice<TModel> : RazorSlice
+                {
+                    public required TModel Model { get; set; }
+                }
+                public interface IRazorSliceProxy
+                {
+                    static abstract RazorSlice CreateSlice();
+                }
+                public interface IRazorSliceProxy<TModel>
+                {
+                    static abstract RazorSlice<TModel> CreateSlice(TModel model);
+                }
+                public static class RazorSliceFactory
+                {
+                    public static RazorSlice<TModel> Create<TSlice, TModel>(TModel model, System.Func<TModel, TSlice> create)
+                        where TSlice : RazorSlice<TModel> => create(model);
+                    public static RazorSlice<TModel> Create<TSlice, TModel>(TModel model, System.Func<TModel, TSlice> create, RazorSliceActivation<TSlice> activation)
+                        where TSlice : RazorSlice<TModel> => create(model);
+                }
+                public sealed class RazorSliceActivation<TSlice> where TSlice : RazorSlice { }
+            }
+            namespace TestApp.Models
+            {
+                public sealed class LinkedModel { }
+            }
+            namespace AspNetCoreGeneratedDocument
+            {
+                internal sealed class Slices_Sub_LinkedHello : RazorSlices.RazorSlice<TestApp.Models.LinkedModel> { }
+            }
+            """;
+        var runtimeDirectory = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+        var compilation = CSharpCompilation.Create(
+            "TestApp",
+            [CSharpSyntaxTree.ParseText(source)],
+            [
+                MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+                MetadataReference.CreateFromFile(Path.Combine(runtimeDirectory, "System.Runtime.dll"))
+            ],
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        var parentImports = new TestText(Path.Combine(projectDirectory, "Slices", "_ViewImports.cshtml"), "@using TestApp.Models");
+        // Physically named SharedSubImports.cshtml (so MSBuild marks GenerateRazorSlice=true), but linked as _ViewImports.cshtml
+        var linkedImports = new TestText(Path.Combine(externalDirectory, "SharedSubImports.cshtml"), "@inherits RazorSlices.RazorSlice<LinkedModel>");
+        var linkedSlice = new TestText(Path.Combine(externalDirectory, "ExternalPage.cshtml"), "<p>Linked</p>");
+
+        var targetPaths = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [parentImports.Path] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Slices/_ViewImports.cshtml")),
+            [linkedImports.Path] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(importTargetPath)),
+            [linkedSlice.Path] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(targetPath))
+        };
+
+        ImmutableArray<AdditionalText> texts = [parentImports, linkedImports, linkedSlice];
+        var options = new TestOptionsProvider(projectDirectory, useRecords: false, targetPaths);
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            [new RazorSliceProxyGenerator().AsSourceGenerator()], texts, optionsProvider: options);
+
+        driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics);
+
+        Assert.Empty(diagnostics);
+        var generated = Assert.Single(driver.GetRunResult().GeneratedTrees).ToString();
+        Assert.Contains("namespace TestApp.Slices.Sub", generated);
+        Assert.Contains("public sealed partial class LinkedHello : global::RazorSlices.IRazorSliceProxy<global::TestApp.Models.LinkedModel>", generated);
+        Assert.Contains("new global::AspNetCoreGeneratedDocument.Slices_Sub_LinkedHello { Model = model }", generated);
+        Assert.DoesNotContain("SharedSubImports", generated);
+        Assert.DoesNotContain("ExternalPage", generated);
+        Assert.Empty(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
+    }
+
     private static (string Source, Compilation Compilation) Generate(
         bool hasModel, bool useRecords, bool customBase, bool privateConstructor = false)
     {
@@ -131,7 +213,10 @@ public class RazorSliceProxyGeneratorTests
         }
     }
 
-    private sealed class TestOptionsProvider(string projectDirectory, bool useRecords) : AnalyzerConfigOptionsProvider
+    private sealed class TestOptionsProvider(
+        string projectDirectory,
+        bool useRecords,
+        Dictionary<string, string>? targetPaths = null) : AnalyzerConfigOptionsProvider
     {
         public override AnalyzerConfigOptions GlobalOptions { get; } = new TestOptions(new()
         {
@@ -147,11 +232,16 @@ public class RazorSliceProxyGeneratorTests
 
         public override AnalyzerConfigOptions GetOptions(AdditionalText textFile)
         {
-            return new TestOptions(new()
+            var values = new Dictionary<string, string>
             {
                 ["build_metadata.RazorGenerate.GenerateRazorSlice"] =
                 (Path.GetFileName(textFile.Path) != "_ViewImports.cshtml").ToString()
-            });
+            };
+            if (targetPaths is not null && targetPaths.TryGetValue(textFile.Path, out var targetPath))
+            {
+                values["build_metadata.AdditionalFiles.TargetPath"] = targetPath;
+            }
+            return new TestOptions(values);
         }
     }
 }
