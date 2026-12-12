@@ -1,5 +1,6 @@
 using System.IO.Pipelines;
 using System.Text.Encodings.Web;
+using Microsoft.AspNetCore.Html;
 using Microsoft.AspNetCore.Internal;
 using Microsoft.AspNetCore.Mvc.Razor;
 
@@ -135,6 +136,59 @@ public class HelperResultTests
             await gate.Task.ConfigureAwait(false);
             output.Write("late");
             output.Flush();
+        }
+    }
+
+    [Fact]
+    public async Task HtmlContentInsideDelegateLeavesTheDelegatesWriterUsable()
+    {
+        using var stream = new MemoryStream();
+        var pipe = PipeWriter.Create(stream);
+        using var slice = new TemplatedDelegateSlice(new BoldContent("x"));
+
+        await slice.RenderAsync(pipe, HtmlEncoder.Default);
+        await pipe.CompleteAsync();
+
+        Assert.Equal("<p>before <b>x</b> after</p>", System.Text.Encoding.UTF8.GetString(stream.ToArray()));
+    }
+
+    [Fact]
+    public async Task HtmlContentInsideDelegateWritesToTextWriter()
+    {
+        using var writer = new StringWriter();
+        using var slice = new TemplatedDelegateSlice(new BoldContent("x"));
+
+        await slice.RenderAsync(writer, HtmlEncoder.Default);
+
+        Assert.Equal("<p>before <b>x</b> after</p>", writer.ToString());
+    }
+
+    // What the Razor compiler emits for @<p>before @(content) after</p>: the delegate pushes the
+    // writer it was given, writes through the slice, then pops it.
+    private sealed class TemplatedDelegateSlice(IHtmlContent content) : RazorSlice
+    {
+        public override Task ExecuteAsync()
+        {
+            WriteHtml(new HelperResult(output =>
+            {
+                PushWriter(output);
+                WriteLiteral("<p>before ");
+                WriteHtml(content);
+                WriteLiteral(" after</p>");
+                PopWriter();
+                return Task.CompletedTask;
+            }));
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class BoldContent(string text) : IHtmlContent
+    {
+        public void WriteTo(TextWriter writer, HtmlEncoder encoder)
+        {
+            writer.Write("<b>");
+            encoder.Encode(writer, text);
+            writer.Write("</b>");
         }
     }
 
