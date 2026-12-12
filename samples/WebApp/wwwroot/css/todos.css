@@ -1,0 +1,238 @@
+/* Todos */
+.todo-icon {
+    flex-shrink: 0;
+}
+
+.todo-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background-color: transparent;
+    color: #6c757d;
+    cursor: pointer;
+    transition: color .15s ease-in-out, background-color .15s ease-in-out;
+}
+
+    .todo-icon-btn:hover,
+    .todo-icon-btn:focus-visible {
+        color: var(--bs-primary);
+        background-color: rgba(var(--bs-primary-rgb), .1);
+    }
+
+    .todo-icon-btn:focus-visible {
+        outline: 0;
+        box-shadow: 0 0 0 .2rem rgba(var(--bs-primary-rgb), .25);
+    }
+
+    .todo-icon-btn-danger:hover,
+    .todo-icon-btn-danger:focus-visible {
+        color: var(--bs-danger);
+        background-color: rgba(var(--bs-danger-rgb), .1);
+    }
+
+.todo-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: .25rem;
+}
+
+.todo-toggle-form {
+    display: flex;
+}
+
+.todo-toggle.is-complete {
+    color: var(--bs-success);
+}
+
+    .todo-toggle:hover,
+    .todo-toggle:focus-visible,
+    .todo-toggle.is-complete:hover,
+    .todo-toggle.is-complete:focus-visible {
+        color: var(--bs-success);
+        background-color: rgba(var(--bs-success-rgb), .1);
+    }
+
+    /* Previews the result: unchecked boxes show a faint tick, checked boxes fade. */
+    .todo-toggle:not(.is-complete):hover .todo-toggle-check {
+        opacity: .5;
+    }
+
+    .todo-toggle.is-complete:hover rect {
+        fill-opacity: .6;
+    }
+
+.todo-delete {
+    position: relative;
+    display: inline-block;
+}
+
+    .todo-delete > summary {
+        list-style: none;
+    }
+
+        .todo-delete > summary::-webkit-details-marker {
+            display: none;
+        }
+
+        .todo-delete > summary.btn {
+            display: inline-flex;
+            align-items: center;
+            gap: .375rem;
+        }
+
+/* Covers the delete button, extending over the rest of the row as needed. */
+.todo-delete-confirm {
+    position: absolute;
+    z-index: 10;
+    top: 50%;
+    right: -.125rem;
+    min-height: calc(100% + .25rem);
+    transform: translateY(-50%);
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    padding: .25rem .25rem .25rem .875rem;
+    border: 1px solid rgba(var(--bs-danger-rgb), .35);
+    border-radius: 50rem;
+    background-color: #fff;
+    box-shadow: 0 .25rem .75rem rgba(0, 0, 0, .15);
+    color: var(--bs-danger);
+    font-size: .875rem;
+    font-weight: 500;
+    white-space: nowrap;
+    animation: todo-confirm-in .12s ease-out;
+}
+
+    /* Ignores clicks briefly after opening so double-clicking the delete button doesn't also confirm. */
+    .todo-delete-confirm .btn {
+        animation: todo-confirm-arm .3s step-end;
+    }
+
+@keyframes todo-confirm-in {
+    from {
+        opacity: 0;
+        transform: translateY(-50%) scale(.9);
+    }
+}
+
+@keyframes todo-confirm-arm {
+    from {
+        pointer-events: none;
+    }
+}
+
+/* Shows the prompt beside the labeled delete button, which becomes a cancel button while open. */
+.todo-delete-labeled > summary .todo-delete-when-closed {
+    display: inline-flex;
+    align-items: center;
+    gap: .375rem;
+}
+
+.todo-delete-labeled > summary .todo-delete-when-open,
+.todo-delete-labeled[open] > summary .todo-delete-when-closed {
+    display: none;
+}
+
+.todo-delete-labeled[open] > summary .todo-delete-when-open {
+    display: inline;
+}
+
+.todo-delete-labeled[open] > summary.btn {
+    --bs-btn-color: #6c757d;
+    --bs-btn-border-color: #6c757d;
+    --bs-btn-hover-color: #fff;
+    --bs-btn-hover-bg: #6c757d;
+    --bs-btn-hover-border-color: #6c757d;
+    --bs-btn-active-color: #fff;
+    --bs-btn-active-bg: #6c757d;
+    --bs-btn-active-border-color: #6c757d;
+    --bs-btn-focus-shadow-rgb: 108, 117, 125;
+}
+
+.todo-delete-prompt {
+    position: absolute;
+    top: 0;
+    right: 100%;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    gap: .75rem;
+    margin-right: .5rem;
+    color: #6c757d;
+    white-space: nowrap;
+    animation: todo-prompt-in .15s ease-out;
+}
+
+@keyframes todo-prompt-in {
+    from {
+        opacity: 0;
+        transform: translateX(.5rem);
+    }
+}
+
+.todo-flash > td {
+    animation: todo-flash 2.5s ease-out;
+}
+
+@keyframes todo-flash {
+    from, 30% {
+        background-color: rgba(var(--bs-success-rgb), .25);
+    }
+}
+
+.todos > tfoot {
+    border-top: 2px solid rgba(var(--bs-primary-rgb), .35);
+}
+
+.todo-create > td {
+    vertical-align: top;
+    border-bottom: 0;
+    background-color: rgba(var(--bs-primary-rgb), .06);
+}
+
+.todo-create-label {
+    display: block;
+    line-height: calc(1.5em + .5rem + 2px);
+    color: var(--bs-primary);
+    font-size: .75rem;
+    font-weight: 600;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+}
+
+.todo-create-actions {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: .25rem;
+}
+
+.todos-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 1rem;
+    color: #6c757d;
+    font-size: .875rem;
+}
+
+.todos-reset {
+    color: inherit;
+    font-size: inherit;
+    text-decoration: none;
+}
+
+    .todos-reset:hover,
+    .todos-reset:focus-visible {
+        color: var(--bs-danger);
+        text-decoration: underline;
+    }
+
+.todo-date {
+    max-width: 12rem;
+}

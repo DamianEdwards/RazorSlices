@@ -287,9 +287,13 @@ public class HtmxTodoTests
             ("title", "Only in the HTMX demo"));
         await RowFragmentAsync(created);
 
-        Assert.Equal(originalIndex, await client.GetStringAsync("/"));
-        Assert.Equal(originalDetail, await client.GetStringAsync("/1"));
+        Assert.Equal(WithoutTokens(originalIndex), WithoutTokens(await client.GetStringAsync("/")));
+        Assert.Equal(WithoutTokens(originalDetail), WithoutTokens(await client.GetStringAsync("/1")));
     }
+
+    // Antiforgery request tokens differ per response.
+    private static string WithoutTokens(string html) =>
+        Regex.Replace(html, """(name="__RequestVerificationToken" value=")[^"]+""", "$1");
 
     private static Task<HttpResponseMessage> AttemptMutationAsync(HttpClient client, HttpMethod method, string? token)
     {
