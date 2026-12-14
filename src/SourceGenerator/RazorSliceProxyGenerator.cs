@@ -419,14 +419,13 @@ internal class RazorSliceProxyGenerator : IIncrementalGenerator
             return null;
         }
 
-        var trimmed = path.Trim();
-        if (Path.IsPathRooted(trimmed) || (trimmed.Length >= 2 && trimmed[1] == ':' && char.IsLetter(trimmed[0])))
+        if (Path.IsPathRooted(path) || (path.Length >= 2 && path[1] == ':' && char.IsLetter(path[0])))
         {
             return null;
         }
 
         var segments = new List<string>();
-        foreach (var segment in trimmed.Replace('\\', '/').Split('/'))
+        foreach (var segment in path.Replace('\\', '/').Split('/'))
         {
             if (segment.Length == 0 || segment == ".")
             {

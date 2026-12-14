@@ -126,6 +126,151 @@ public class RazorSliceProxyGeneratorTests
         Assert.Empty(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
     }
 
+    [Fact]
+    public void Proxy_AppendsRelativeSubdirectoryToInheritedNamespaceDirective()
+    {
+        var rootDirectory = Path.GetFullPath("InheritedNamespaceRoot");
+        var projectDirectory = Path.Combine(rootDirectory, "App");
+        var sharedDirectory = Path.Combine(rootDirectory, "Shared");
+        var source = """
+            #nullable enable
+            namespace RazorSlices
+            {
+                public abstract class RazorSlice { }
+                public interface IRazorSliceProxy
+                {
+                    static abstract RazorSlice CreateSlice();
+                }
+                public static class RazorSliceFactory
+                {
+                    public static RazorSlice Create<TSlice>(System.Func<TSlice> create) where TSlice : RazorSlice => create();
+                    public static RazorSlice Create<TSlice>(System.Func<TSlice> create, RazorSliceActivation<TSlice> activation) where TSlice : RazorSlice => create();
+                }
+                public sealed class RazorSliceActivation<TSlice> where TSlice : RazorSlice { }
+            }
+            namespace ReviewTemplates
+            {
+                internal sealed class Views_Direct : RazorSlices.RazorSlice { }
+            }
+            namespace ReviewTemplates.Nested
+            {
+                internal sealed class Views_Nested_Greeting : RazorSlices.RazorSlice { }
+            }
+            namespace ReviewTemplates.My_Area.Deep
+            {
+                internal sealed class Views_My_Area_Deep_Page : RazorSlices.RazorSlice { }
+            }
+            namespace Custom.Explicit
+            {
+                internal sealed class Views_Nested_Explicit : RazorSlices.RazorSlice { }
+            }
+            """;
+        var runtimeDirectory = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+        var compilation = CSharpCompilation.Create(
+            "TestApp",
+            [CSharpSyntaxTree.ParseText(source)],
+            [
+                MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+                MetadataReference.CreateFromFile(Path.Combine(runtimeDirectory, "System.Runtime.dll"))
+            ],
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        var viewImports = new TestText(Path.Combine(sharedDirectory, "_ViewImports.cshtml"), "@namespace ReviewTemplates\n@inherits RazorSlices.RazorSlice");
+        var directSlice = new TestText(Path.Combine(sharedDirectory, "Direct.cshtml"), "<p>Direct</p>");
+        var nestedSlice = new TestText(Path.Combine(sharedDirectory, "Nested", "Greeting.cshtml"), "<p>Nested</p>");
+        var deepSlice = new TestText(Path.Combine(sharedDirectory, "Deep.cshtml"), "<p>Deep</p>");
+        var explicitSlice = new TestText(Path.Combine(sharedDirectory, "Explicit.cshtml"), "@namespace Custom.Explicit\n<p>Explicit</p>");
+
+        var targetPaths = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [viewImports.Path] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Views/_ViewImports.cshtml")),
+            [directSlice.Path] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Views/Direct.cshtml")),
+            [nestedSlice.Path] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Views/Nested/Greeting.cshtml")),
+            [deepSlice.Path] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Views/My-Area/Deep/Page.cshtml")),
+            [explicitSlice.Path] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Views/Nested/Explicit.cshtml"))
+        };
+
+        ImmutableArray<AdditionalText> texts = [viewImports, directSlice, nestedSlice, deepSlice, explicitSlice];
+        var options = new TestOptionsProvider(projectDirectory, useRecords: false, targetPaths);
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            [new RazorSliceProxyGenerator().AsSourceGenerator()], texts, optionsProvider: options);
+
+        driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics);
+
+        Assert.Empty(diagnostics);
+        var generated = Assert.Single(driver.GetRunResult().GeneratedTrees).ToString();
+        Assert.Contains("new global::ReviewTemplates.Views_Direct()", generated);
+        Assert.Contains("new global::ReviewTemplates.Nested.Views_Nested_Greeting()", generated);
+        Assert.Contains("new global::ReviewTemplates.My_Area.Deep.Views_My_Area_Deep_Page()", generated);
+        Assert.Contains("new global::Custom.Explicit.Views_Nested_Explicit()", generated);
+        Assert.Empty(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
+    }
+
+    [Theory]
+    [InlineData(" Views/Greeting.cshtml", "TestApp._Views", "Greeting", "_Views_Greeting")]
+    [InlineData(" Views\\Greeting.cshtml", "TestApp._Views", "Greeting", "_Views_Greeting")]
+    [InlineData(" Greeting.cshtml", "TestApp", "_Greeting", "_Greeting")]
+    public void Proxy_PreservesLeadingWhitespaceInTargetPath(
+        string targetPath,
+        string expectedNamespace,
+        string expectedClassName,
+        string expectedGeneratedType)
+    {
+        var rootDirectory = Path.GetFullPath("LeadingSpaceRoot");
+        var projectDirectory = Path.Combine(rootDirectory, "App");
+        var externalDirectory = Path.Combine(rootDirectory, "External");
+        var source = $$"""
+            #nullable enable
+            namespace RazorSlices
+            {
+                public abstract class RazorSlice { }
+                public interface IRazorSliceProxy
+                {
+                    static abstract RazorSlice CreateSlice();
+                }
+                public static class RazorSliceFactory
+                {
+                    public static RazorSlice Create<TSlice>(System.Func<TSlice> create) where TSlice : RazorSlice => create();
+                    public static RazorSlice Create<TSlice>(System.Func<TSlice> create, RazorSliceActivation<TSlice> activation) where TSlice : RazorSlice => create();
+                }
+                public sealed class RazorSliceActivation<TSlice> where TSlice : RazorSlice { }
+            }
+            namespace AspNetCoreGeneratedDocument
+            {
+                internal sealed class {{expectedGeneratedType}} : RazorSlices.RazorSlice { }
+            }
+            """;
+        var runtimeDirectory = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+        var compilation = CSharpCompilation.Create(
+            "TestApp",
+            [CSharpSyntaxTree.ParseText(source)],
+            [
+                MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+                MetadataReference.CreateFromFile(Path.Combine(runtimeDirectory, "System.Runtime.dll"))
+            ],
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+        var linkedSlice = new TestText(Path.Combine(externalDirectory, "Greeting.cshtml"), "@inherits RazorSlices.RazorSlice\n<p>Hello</p>");
+        var targetPaths = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [linkedSlice.Path] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(targetPath))
+        };
+
+        ImmutableArray<AdditionalText> texts = [linkedSlice];
+        var options = new TestOptionsProvider(projectDirectory, useRecords: false, targetPaths);
+        GeneratorDriver driver = CSharpGeneratorDriver.Create(
+            [new RazorSliceProxyGenerator().AsSourceGenerator()], texts, optionsProvider: options);
+
+        driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics);
+
+        Assert.Empty(diagnostics);
+        var generated = Assert.Single(driver.GetRunResult().GeneratedTrees).ToString();
+        Assert.Contains($"namespace {expectedNamespace}", generated);
+        Assert.Contains($"public sealed partial class {expectedClassName} : global::RazorSlices.IRazorSliceProxy", generated);
+        Assert.Contains($"new global::AspNetCoreGeneratedDocument.{expectedGeneratedType}()", generated);
+        Assert.Empty(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
+    }
+
     private static (string Source, Compilation Compilation) Generate(
         bool hasModel, bool useRecords, bool customBase, bool privateConstructor = false)
     {

@@ -129,6 +129,39 @@ public class RazorSliceHelperGeneratorTests
         Assert.DoesNotContain("ExternalHelpers", joined);
     }
 
+    [Fact]
+    public void LinkedHelperAppendsSubdirectoryToInheritedNamespaceDirective()
+    {
+        var rootDirectory = Path.GetFullPath("LinkedHelperNamespaceRoot");
+        var projectDirectory = Path.Combine(rootDirectory, "App");
+        var externalImports = Path.Combine(rootDirectory, "Shared", "_ViewImports.cshtml");
+        var externalHelper = Path.Combine(rootDirectory, "Shared", "Nested", "ExternalHelpers.cshtml");
+        var options = new CSharpParseOptions(LanguageVersion.Preview);
+        var input = CSharpCompilation.Create("Helpers",
+            [CSharpSyntaxTree.ParseText("#nullable enable\npublic interface IHelpers { void Render(); }", options)], References,
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+        AdditionalText[] files =
+        [
+            new Text(externalImports, "@namespace ReviewHelpers\n"),
+            new Text(externalHelper, "@using RazorSlices\n@inherits RazorSliceHelpers\n@implements IHelpers\n")
+        ];
+        var targetPaths = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [externalImports] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Helpers/_ViewImports.cshtml")),
+            [externalHelper] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Helpers/Nested/LinkedHelpers.cshtml"))
+        };
+        GeneratorDriver driver = CSharpGeneratorDriver.Create([new RazorSliceProxyGenerator().AsSourceGenerator()],
+            files, options, new OptionsProvider(projectDirectory, generateSlice: false, targetPaths));
+        driver = driver.RunGeneratorsAndUpdateCompilation(input, out _, out var diagnostics);
+
+        Assert.Empty(diagnostics);
+        var sources = driver.GetRunResult().GeneratedTrees.Select(static tree => tree.ToString()).ToArray();
+        Assert.Equal(2, sources.Length);
+        var joined = string.Join("\n", sources);
+        Assert.Contains("namespace HelperProject.Helpers.Nested;", joined);
+        Assert.Contains("global::ReviewHelpers.Nested.Helpers_Nested_LinkedHelpers", joined);
+    }
+
     [Theory]
     [InlineData("Write(42);", false)]
     [InlineData("Write(Html);", true)]

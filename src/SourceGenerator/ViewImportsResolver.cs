@@ -78,6 +78,7 @@ internal static class ViewImportsResolver
         var accumulatedUsings = new List<UsingDirective>();
         string? effectiveInherits = null;
         string? effectiveNamespace = null;
+        string? effectiveNamespaceDirectory = null;
 
         foreach (var dir in directoryChain)
         {
@@ -96,6 +97,7 @@ internal static class ViewImportsResolver
                 if (directives.NamespaceDirective is not null)
                 {
                     effectiveNamespace = directives.NamespaceDirective;
+                    effectiveNamespaceDirectory = dir;
                 }
             }
         }
@@ -112,6 +114,10 @@ internal static class ViewImportsResolver
         if (sliceNamespace is not null)
         {
             effectiveNamespace = sliceNamespace;
+        }
+        else if (effectiveNamespace is not null && effectiveNamespaceDirectory is not null)
+        {
+            effectiveNamespace = AppendNamespaceSuffix(effectiveNamespace, effectiveNamespaceDirectory, sliceLogicalDirectory);
         }
 
         interfaces.AddRange(RazorDirectiveParser.ParseDirectiveValues(sliceSourceText, "implements"));
@@ -162,6 +168,7 @@ internal static class ViewImportsResolver
             return chain;
         }
 
+        // Fallback for out-of-project physical paths without TargetPath metadata
         var current = normalized;
         while (!string.IsNullOrEmpty(current))
         {
@@ -177,6 +184,51 @@ internal static class ViewImportsResolver
 
         chain.Reverse();
         return chain;
+    }
+
+    private static string AppendNamespaceSuffix(string baseNamespace, string importDirectory, string sliceDirectory)
+    {
+        var normalizedSlice = string.IsNullOrEmpty(sliceDirectory) || sliceDirectory == "."
+            ? ""
+            : sliceDirectory.Replace('\\', '/').TrimEnd('/');
+
+        if (string.IsNullOrEmpty(normalizedSlice) ||
+            string.Equals(normalizedSlice, importDirectory, StringComparison.OrdinalIgnoreCase))
+        {
+            return baseNamespace;
+        }
+
+        string relativeSubDirectory;
+        if (string.IsNullOrEmpty(importDirectory))
+        {
+            relativeSubDirectory = normalizedSlice;
+        }
+        else if (normalizedSlice.StartsWith(importDirectory + "/", StringComparison.OrdinalIgnoreCase))
+        {
+            relativeSubDirectory = normalizedSlice.Substring(importDirectory.Length + 1);
+        }
+        else
+        {
+            return baseNamespace;
+        }
+
+        var segments = relativeSubDirectory.Split('/');
+        var sanitized = new List<string>(segments.Length);
+        foreach (var segment in segments)
+        {
+            if (segment.Length == 0)
+            {
+                continue;
+            }
+
+            sanitized.Add(CSharpHelpers.IsValidTypeName(segment)
+                ? segment
+                : CSharpHelpers.CreateValidTypeName(segment));
+        }
+
+        return sanitized.Count == 0
+            ? baseNamespace
+            : $"{baseNamespace}.{string.Join(".", sanitized)}";
     }
 }
 

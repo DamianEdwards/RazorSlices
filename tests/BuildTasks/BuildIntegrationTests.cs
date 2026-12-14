@@ -84,10 +84,13 @@ public class BuildIntegrationTests
         var testRoot = Path.Combine(Path.GetTempPath(), "RazorSlicesLinkedTests", Guid.NewGuid().ToString("N"));
         var artifacts = Path.Combine(testRoot, "artifacts");
         var externalDir = Path.Combine(testRoot, "src", "External");
+        var sharedNestedDir = Path.Combine(externalDir, "Shared", "Nested");
+        var renamedDir = Path.Combine(externalDir, "Renamed");
         var appDir = Path.Combine(testRoot, "src", "App");
         var subDir = Path.Combine(appDir, "Slices", "Sub");
         Directory.CreateDirectory(artifacts);
-        Directory.CreateDirectory(externalDir);
+        Directory.CreateDirectory(sharedNestedDir);
+        Directory.CreateDirectory(renamedDir);
         Directory.CreateDirectory(subDir);
         try
         {
@@ -97,6 +100,16 @@ public class BuildIntegrationTests
                 "@inherits RazorLayoutSlice<string>\n<main data-title=\"@Model\">@await RenderBodyAsync()</main>\n");
             await File.WriteAllTextAsync(Path.Combine(externalDir, "ExternalPage.cshtml"),
                 "@implements IUsesLayout<_Layout, string>\n<p>Hello @Model.Name</p>\n@functions { public string LayoutModel => $\"Title: {Model.Name}\"; }\n");
+            await File.WriteAllTextAsync(Path.Combine(externalDir, "Shared", "_ViewImports.cshtml"),
+                "@using RazorSlices\n@namespace ReviewTemplates\n");
+            await File.WriteAllTextAsync(Path.Combine(sharedNestedDir, "Greeting.cshtml"),
+                "@inherits RazorSlice<string>\n<p>Nested @Model</p>\n");
+            await File.WriteAllTextAsync(Path.Combine(externalDir, "LeadingSpace.cshtml"),
+                "@using RazorSlices\n@inherits RazorSlice\n<p>Leading space</p>\n");
+            await File.WriteAllTextAsync(Path.Combine(renamedDir, "_ViewImports.cshtml"),
+                "@inherits RazorSlice\n<p>Renamed import</p>\n");
+            await File.WriteAllTextAsync(Path.Combine(renamedDir, "_ViewStart.cshtml"),
+                "@inherits RazorSlice\n<p>Renamed start</p>\n");
             await File.WriteAllTextAsync(Path.Combine(subDir, "_ViewImports.cshtml"),
                 "@using LinkedSample.Models\n@inherits RazorSlice<GreetingModel>\n");
             await File.WriteAllTextAsync(Path.Combine(appDir, "GreetingModel.cs"),
@@ -104,15 +117,43 @@ public class BuildIntegrationTests
             await File.WriteAllTextAsync(Path.Combine(appDir, "Program.cs"), """
                 using RazorSlices;
                 using LinkedSample.Models;
-                using LinkedSample.Slices.Sub;
 
-                using var slice = Greeting.Create(new GreetingModel("World"));
+                using var slice = LinkedSample.Slices.Sub.Greeting.Create(new GreetingModel("World"));
                 var html = await slice.RenderAsync();
                 if (!html.Contains("<main data-title=\"Title: World\">", StringComparison.Ordinal) ||
                     !html.Contains("<p>Hello World</p>", StringComparison.Ordinal))
                 {
                     throw new InvalidOperationException($"Unexpected linked slice output: {html}");
                 }
+
+                using var nested = LinkedSample.Views.Nested.Greeting.Create("Review");
+                var nestedHtml = (await nested.RenderAsync()).Trim();
+                if (nestedHtml != "<p>Nested Review</p>")
+                {
+                    throw new InvalidOperationException($"Unexpected nested namespace output: {nestedHtml}");
+                }
+
+                using var leadingSpace = LinkedSample._Views.Greeting.Create();
+                var leadingSpaceHtml = (await leadingSpace.RenderAsync()).Trim();
+                if (leadingSpaceHtml != "<p>Leading space</p>")
+                {
+                    throw new InvalidOperationException($"Unexpected leading-space link output: {leadingSpaceHtml}");
+                }
+
+                using var renamed = LinkedSample.Slices.Renamed.Create();
+                var renamedHtml = (await renamed.RenderAsync()).Trim();
+                if (renamedHtml != "<p>Renamed import</p>")
+                {
+                    throw new InvalidOperationException($"Unexpected renamed import output: {renamedHtml}");
+                }
+
+                using var renamedStart = LinkedSample.Slices.FromViewStart.Create();
+                var renamedStartHtml = (await renamedStart.RenderAsync()).Trim();
+                if (renamedStartHtml != "<p>Renamed start</p>")
+                {
+                    throw new InvalidOperationException($"Unexpected renamed start output: {renamedStartHtml}");
+                }
+
                 Console.WriteLine("Linked Razor slices compiled and rendered successfully.");
                 """);
 
@@ -141,6 +182,11 @@ public class BuildIntegrationTests
                     <Content Include="../External/SharedImports.cshtml" Link="Slices/_ViewImports.cshtml" />
                     <Content Include="../External/SharedLayout.cshtml" Link="Slices/_Layout.cshtml" />
                     <Content Include="../External/ExternalPage.cshtml" Link="Slices/Sub/Greeting.cshtml" />
+                    <Content Include="../External/Shared/_ViewImports.cshtml" Link="Views/_ViewImports.cshtml" />
+                    <Content Include="../External/Shared/Nested/Greeting.cshtml" Link="Views/Nested/Greeting.cshtml" />
+                    <Content Include="../External/LeadingSpace.cshtml" Link=" Views/Greeting.cshtml" />
+                    <Content Include="../External/Renamed/_ViewImports.cshtml" Link="Slices/Renamed.cshtml" />
+                    <Content Include="../External/Renamed/_ViewStart.cshtml" Link="Slices\FromViewStart.cshtml" />
                   </ItemGroup>
                   <Import Project="{targetsPath}" />
                 </Project>
@@ -157,6 +203,20 @@ public class BuildIntegrationTests
 
                 var greeting = module.Types.Single(t => t.FullName == "AspNetCoreGeneratedDocument.Slices_Sub_Greeting");
                 Assert.Equal(["LayoutModel"], greeting.Properties.Select(p => p.Name).ToArray());
+
+                var nested = module.Types.Single(t => t.FullName == "ReviewTemplates.Nested.Views_Nested_Greeting");
+                Assert.Empty(nested.Properties);
+
+                var leadingSpace = module.Types.Single(t => t.FullName == "AspNetCoreGeneratedDocument._Views_Greeting");
+                Assert.Empty(leadingSpace.Properties);
+
+                var renamed = module.Types.Single(t => t.FullName == "AspNetCoreGeneratedDocument.Slices_Renamed");
+                Assert.Empty(renamed.Properties);
+
+                var renamedStart = module.Types.Single(t => t.FullName == "AspNetCoreGeneratedDocument.Slices_FromViewStart");
+                Assert.Empty(renamedStart.Properties);
+
+                Assert.DoesNotContain(module.Types, t => t.Name == "SharedImports");
             }
 
             Assert.Contains("Linked Razor slices compiled and rendered successfully.", await RunDotNet(root, assemblyPath));
