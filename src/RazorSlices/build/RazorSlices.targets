@@ -48,10 +48,20 @@
   
   <Target Name="ResolveRazorSlicesInputs" AfterTargets="ResolveRazorGenerateInputs" DependsOnTargets="_CheckRazorSlicesDeps">
     
-    <!-- First, collect files that should have GenerateRazorSlice=true -->
+    <!-- First, collect files that should have GenerateRazorSlice=true using their logical filename -->
     <ItemGroup Condition=" '$(EnableDefaultRazorSlices)' == 'true' ">
-      <_RazorGenerateWithSlice Include="@(RazorGenerate)"
-                               Condition=" '%(Filename)' != '_ViewImports' AND '%(Filename)' != '_ViewStart' " />
+      <_RazorGenerateLogicalPath Include="@(RazorGenerate)">
+        <_LogicalPath Condition=" '%(RazorGenerate.TargetPath)' != '' ">$([System.String]::Copy(`%(RazorGenerate.TargetPath)`).Replace(`\`, `/`))</_LogicalPath>
+        <_LogicalPath Condition=" '%(RazorGenerate.TargetPath)' == '' AND '%(RazorGenerate.Link)' != '' ">$([System.String]::Copy(`%(RazorGenerate.Link)`).Replace(`\`, `/`))</_LogicalPath>
+        <_LogicalPath Condition=" '%(RazorGenerate.TargetPath)' == '' AND '%(RazorGenerate.Link)' == '' ">%(RazorGenerate.Filename)%(RazorGenerate.Extension)</_LogicalPath>
+      </_RazorGenerateLogicalPath>
+      <_RazorGenerateLogicalName Include="@(_RazorGenerateLogicalPath)">
+        <_LogicalFileName>$([System.IO.Path]::GetFileName(`%(_RazorGenerateLogicalPath._LogicalPath)`))</_LogicalFileName>
+      </_RazorGenerateLogicalName>
+      <_RazorGenerateWithSlice Include="@(_RazorGenerateLogicalName)"
+                               Condition=" '%(_RazorGenerateLogicalName._LogicalFileName)' != '_ViewImports.cshtml' AND '%(_RazorGenerateLogicalName._LogicalFileName)' != '_ViewStart.cshtml' " />
+      <_RazorGenerateLogicalPath Remove="@(_RazorGenerateLogicalPath)" />
+      <_RazorGenerateLogicalName Remove="@(_RazorGenerateLogicalName)" />
     </ItemGroup>
 
     <!-- Also include any explicitly specified RazorSlice items -->
@@ -69,7 +79,8 @@
       <RazorGenerate Include="@(_RazorGenerateWithSlice)"
                      GenerateRazorSlice="true"
                      ExcludeFromSingleFile="true"
-                     CopyToPublishDirectory="PreserveNewest" />
+                     CopyToPublishDirectory="PreserveNewest"
+                     RemoveMetadata="_LogicalPath;_LogicalFileName" />
 
       <!-- Make the RazorGenerate item type and GenerateRazorSlice item metadata visible to the source generator -->
       <CompilerVisibleItemMetadata Include="RazorGenerate" MetadataName="GenerateRazorSlice" />
