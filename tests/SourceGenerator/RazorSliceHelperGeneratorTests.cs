@@ -136,6 +136,7 @@ public class RazorSliceHelperGeneratorTests
         var projectDirectory = Path.Combine(rootDirectory, "App");
         var externalImports = Path.Combine(rootDirectory, "Shared", "_ViewImports.cshtml");
         var externalHelper = Path.Combine(rootDirectory, "Shared", "Nested", "ExternalHelpers.cshtml");
+        var sideBySideHelper = Path.Combine(rootDirectory, "Shared", "SideBySideHelpers.cshtml");
         var options = new CSharpParseOptions(LanguageVersion.Preview);
         var input = CSharpCompilation.Create("Helpers",
             [CSharpSyntaxTree.ParseText("#nullable enable\npublic interface IHelpers { void Render(); }", options)], References,
@@ -143,12 +144,14 @@ public class RazorSliceHelperGeneratorTests
         AdditionalText[] files =
         [
             new Text(externalImports, "@namespace ReviewHelpers\n"),
-            new Text(externalHelper, "@using RazorSlices\n@inherits RazorSliceHelpers\n@implements IHelpers\n")
+            new Text(externalHelper, "@using RazorSlices\n@inherits RazorSliceHelpers\n@implements IHelpers\n"),
+            new Text(sideBySideHelper, "@using RazorSlices\n@inherits RazorSliceHelpers\n@implements IHelpers\n")
         ];
         var targetPaths = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             [externalImports] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Helpers/_ViewImports.cshtml")),
-            [externalHelper] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Helpers/Nested/LinkedHelpers.cshtml"))
+            [externalHelper] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Helpers/Nested/LinkedHelpers.cshtml")),
+            [sideBySideHelper] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Helpers/Nested/SideBySideHelpers.cshtml"))
         };
         GeneratorDriver driver = CSharpGeneratorDriver.Create([new RazorSliceProxyGenerator().AsSourceGenerator()],
             files, options, new OptionsProvider(projectDirectory, generateSlice: false, targetPaths));
@@ -156,10 +159,11 @@ public class RazorSliceHelperGeneratorTests
 
         Assert.Empty(diagnostics);
         var sources = driver.GetRunResult().GeneratedTrees.Select(static tree => tree.ToString()).ToArray();
-        Assert.Equal(2, sources.Length);
+        Assert.Equal(4, sources.Length);
         var joined = string.Join("\n", sources);
         Assert.Contains("namespace HelperProject.Helpers.Nested;", joined);
         Assert.Contains("global::ReviewHelpers.Nested.Helpers_Nested_LinkedHelpers", joined);
+        Assert.Contains("global::ReviewHelpers.Helpers_Nested_SideBySideHelpers", joined);
     }
 
     [Theory]

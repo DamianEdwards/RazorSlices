@@ -151,7 +151,7 @@ internal class RazorSliceProxyGenerator : IIncrementalGenerator
 
             var sourceText = file.Text.GetText(context.CancellationToken);
             ResolvedDirectives? resolvedDirectives = sourceText is not null
-                ? ViewImportsResolver.ResolveDirectives(relativeDirectoryPath, viewImportsMap, sourceText)
+                ? ViewImportsResolver.ResolveDirectives(relativeDirectoryPath, file.Text.Path, viewImportsMap, sourceText)
                 : null;
 
             if (resolvedDirectives is { } helperDirectives &&

@@ -85,11 +85,15 @@ public class BuildIntegrationTests
         var artifacts = Path.Combine(testRoot, "artifacts");
         var externalDir = Path.Combine(testRoot, "src", "External");
         var sharedNestedDir = Path.Combine(externalDir, "Shared", "Nested");
+        var sideBySideDir = Path.Combine(externalDir, "SideBySide");
+        var disjointNestedDir = Path.Combine(externalDir, "Disjoint", "Nested");
         var renamedDir = Path.Combine(externalDir, "Renamed");
         var appDir = Path.Combine(testRoot, "src", "App");
         var subDir = Path.Combine(appDir, "Slices", "Sub");
         Directory.CreateDirectory(artifacts);
         Directory.CreateDirectory(sharedNestedDir);
+        Directory.CreateDirectory(sideBySideDir);
+        Directory.CreateDirectory(disjointNestedDir);
         Directory.CreateDirectory(renamedDir);
         Directory.CreateDirectory(subDir);
         try
@@ -104,6 +108,12 @@ public class BuildIntegrationTests
                 "@using RazorSlices\n@namespace ReviewTemplates\n");
             await File.WriteAllTextAsync(Path.Combine(sharedNestedDir, "Greeting.cshtml"),
                 "@inherits RazorSlice<string>\n<p>Nested @Model</p>\n");
+            await File.WriteAllTextAsync(Path.Combine(sideBySideDir, "_ViewImports.cshtml"),
+                "@using RazorSlices\n@namespace ReviewTemplates\n");
+            await File.WriteAllTextAsync(Path.Combine(sideBySideDir, "Greeting.cshtml"),
+                "@inherits RazorSlice<string>\n<p>Side-by-side @Model</p>\n");
+            await File.WriteAllTextAsync(Path.Combine(disjointNestedDir, "Disjoint.cshtml"),
+                "@inherits RazorSlice<string>\n<p>Disjoint @Model</p>\n");
             await File.WriteAllTextAsync(Path.Combine(externalDir, "LeadingSpace.cshtml"),
                 "@using RazorSlices\n@inherits RazorSlice\n<p>Leading space</p>\n");
             await File.WriteAllTextAsync(Path.Combine(renamedDir, "_ViewImports.cshtml"),
@@ -131,6 +141,20 @@ public class BuildIntegrationTests
                 if (nestedHtml != "<p>Nested Review</p>")
                 {
                     throw new InvalidOperationException($"Unexpected nested namespace output: {nestedHtml}");
+                }
+
+                using var sideBySide = LinkedSample.SideBySideViews.Nested.Greeting.Create("Review");
+                var sideBySideHtml = (await sideBySide.RenderAsync()).Trim();
+                if (sideBySideHtml != "<p>Side-by-side Review</p>")
+                {
+                    throw new InvalidOperationException($"Unexpected side-by-side namespace output: {sideBySideHtml}");
+                }
+
+                using var disjoint = LinkedSample.Views.Nested.Disjoint.Create("Review");
+                var disjointHtml = (await disjoint.RenderAsync()).Trim();
+                if (disjointHtml != "<p>Disjoint Review</p>")
+                {
+                    throw new InvalidOperationException($"Unexpected disjoint namespace output: {disjointHtml}");
                 }
 
                 using var leadingSpace = LinkedSample._Views.Greeting.Create();
@@ -184,6 +208,9 @@ public class BuildIntegrationTests
                     <Content Include="../External/ExternalPage.cshtml" Link="Slices/Sub/Greeting.cshtml" />
                     <Content Include="../External/Shared/_ViewImports.cshtml" Link="Views/_ViewImports.cshtml" />
                     <Content Include="../External/Shared/Nested/Greeting.cshtml" Link="Views/Nested/Greeting.cshtml" />
+                    <Content Include="../External/SideBySide/_ViewImports.cshtml" Link="SideBySideViews/_ViewImports.cshtml" />
+                    <Content Include="../External/SideBySide/Greeting.cshtml" Link="SideBySideViews/Nested/Greeting.cshtml" />
+                    <Content Include="../External/Disjoint/Nested/Disjoint.cshtml" Link="Views/Nested/Disjoint.cshtml" />
                     <Content Include="../External/LeadingSpace.cshtml" Link=" Views/Greeting.cshtml" />
                     <Content Include="../External/Renamed/_ViewImports.cshtml" Link="Slices/Renamed.cshtml" />
                     <Content Include="../External/Renamed/_ViewStart.cshtml" Link="Slices\FromViewStart.cshtml" />
@@ -206,6 +233,12 @@ public class BuildIntegrationTests
 
                 var nested = module.Types.Single(t => t.FullName == "ReviewTemplates.Nested.Views_Nested_Greeting");
                 Assert.Empty(nested.Properties);
+
+                var sideBySide = module.Types.Single(t => t.FullName == "ReviewTemplates.SideBySideViews_Nested_Greeting");
+                Assert.Empty(sideBySide.Properties);
+
+                var disjoint = module.Types.Single(t => t.FullName == "ReviewTemplates.Views_Nested_Disjoint");
+                Assert.Empty(disjoint.Properties);
 
                 var leadingSpace = module.Types.Single(t => t.FullName == "AspNetCoreGeneratedDocument._Views_Greeting");
                 Assert.Empty(leadingSpace.Properties);

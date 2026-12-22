@@ -43,7 +43,7 @@ internal static class ViewImportsResolver
             var usingDirectives = RazorDirectiveParser.ParseUsingDirectives(sourceText);
             var namespaceDirective = RazorDirectiveParser.ParseNamespaceDirective(sourceText);
 
-            map[logicalDirectory] = new ViewImportsDirectives(inheritsDirective, usingDirectives, namespaceDirective,
+            map[logicalDirectory] = new ViewImportsDirectives(file.Text.Path, inheritsDirective, usingDirectives, namespaceDirective,
                 RazorDirectiveParser.ParseDirectiveValues(sourceText, "implements"),
                 RazorDirectiveParser.ParseDirectiveValues(sourceText, "inject"));
         }
@@ -56,11 +56,13 @@ internal static class ViewImportsResolver
     /// from project root down to the slice's directory and merging _ViewImports.cshtml directives.
     /// </summary>
     /// <param name="sliceLogicalDirectory">Normalized project-relative directory of the slice (empty string for project root).</param>
+    /// <param name="sliceFilePath">Physical path to the slice or helper .cshtml file.</param>
     /// <param name="viewImportsMap">Pre-built map of logical directory → parsed _ViewImports directives.</param>
     /// <param name="sliceSourceText">The source text of the slice file itself.</param>
     /// <returns>The resolved directives including the effective @inherits and accumulated @using directives.</returns>
     internal static ResolvedDirectives ResolveDirectives(
         string sliceLogicalDirectory,
+        string sliceFilePath,
         Dictionary<string, ViewImportsDirectives> viewImportsMap,
         SourceText sliceSourceText)
     {
@@ -78,7 +80,7 @@ internal static class ViewImportsResolver
         var accumulatedUsings = new List<UsingDirective>();
         string? effectiveInherits = null;
         string? effectiveNamespace = null;
-        string? effectiveNamespaceDirectory = null;
+        string? effectiveNamespaceFilePath = null;
 
         foreach (var dir in directoryChain)
         {
@@ -97,7 +99,7 @@ internal static class ViewImportsResolver
                 if (directives.NamespaceDirective is not null)
                 {
                     effectiveNamespace = directives.NamespaceDirective;
-                    effectiveNamespaceDirectory = dir;
+                    effectiveNamespaceFilePath = directives.FilePath;
                 }
             }
         }
@@ -115,9 +117,9 @@ internal static class ViewImportsResolver
         {
             effectiveNamespace = sliceNamespace;
         }
-        else if (effectiveNamespace is not null && effectiveNamespaceDirectory is not null)
+        else if (effectiveNamespace is not null && effectiveNamespaceFilePath is not null)
         {
-            effectiveNamespace = AppendNamespaceSuffix(effectiveNamespace, effectiveNamespaceDirectory, sliceLogicalDirectory);
+            effectiveNamespace = AppendNamespaceSuffix(effectiveNamespace, effectiveNamespaceFilePath, sliceFilePath);
         }
 
         interfaces.AddRange(RazorDirectiveParser.ParseDirectiveValues(sliceSourceText, "implements"));
@@ -186,26 +188,34 @@ internal static class ViewImportsResolver
         return chain;
     }
 
-    private static string AppendNamespaceSuffix(string baseNamespace, string importDirectory, string sliceDirectory)
+    private static string AppendNamespaceSuffix(string baseNamespace, string importFilePath, string sliceFilePath)
     {
-        var normalizedSlice = string.IsNullOrEmpty(sliceDirectory) || sliceDirectory == "."
-            ? ""
-            : sliceDirectory.Replace('\\', '/').TrimEnd('/');
-
-        if (string.IsNullOrEmpty(normalizedSlice) ||
-            string.Equals(normalizedSlice, importDirectory, StringComparison.OrdinalIgnoreCase))
+        // Microsoft.NET.Sdk.Razor computes inherited @namespace suffixes from the physical directory
+        // relationship between the _ViewImports.cshtml file and the target .cshtml file.
+        var importDirectory = GetNormalizedDirectoryPrefix(importFilePath);
+        var sliceDirectory = GetNormalizedDirectoryPrefix(sliceFilePath);
+        if (importDirectory is null ||
+            sliceDirectory is null ||
+            sliceDirectory.Length == 0 ||
+            string.Equals(sliceDirectory, importDirectory, StringComparison.OrdinalIgnoreCase))
         {
             return baseNamespace;
         }
 
         string relativeSubDirectory;
-        if (string.IsNullOrEmpty(importDirectory))
+        if (importDirectory.Length == 0)
         {
-            relativeSubDirectory = normalizedSlice;
+            if (sliceDirectory[0] == '/' ||
+                (sliceDirectory.Length >= 2 && sliceDirectory[1] == ':' && char.IsLetter(sliceDirectory[0])))
+            {
+                return baseNamespace;
+            }
+
+            relativeSubDirectory = sliceDirectory;
         }
-        else if (normalizedSlice.StartsWith(importDirectory + "/", StringComparison.OrdinalIgnoreCase))
+        else if (sliceDirectory.StartsWith(importDirectory, StringComparison.OrdinalIgnoreCase))
         {
-            relativeSubDirectory = normalizedSlice.Substring(importDirectory.Length + 1);
+            relativeSubDirectory = sliceDirectory.Substring(importDirectory.Length);
         }
         else
         {
@@ -230,11 +240,29 @@ internal static class ViewImportsResolver
             ? baseNamespace
             : $"{baseNamespace}.{string.Join(".", sanitized)}";
     }
+
+    private static string? GetNormalizedDirectoryPrefix(string? filePath)
+    {
+        if (filePath is null || filePath.Length == 0)
+        {
+            return null;
+        }
+
+        var normalized = filePath.Replace('\\', '/');
+        while (normalized.Contains("//"))
+        {
+            normalized = normalized.Replace("//", "/");
+        }
+
+        var lastSlash = normalized.LastIndexOf('/');
+        return lastSlash < 0 ? "" : normalized.Substring(0, lastSlash + 1);
+    }
 }
 
-internal readonly struct ViewImportsDirectives(string? inheritsDirective, List<UsingDirective> usingDirectives, string? namespaceDirective,
+internal readonly struct ViewImportsDirectives(string filePath, string? inheritsDirective, List<UsingDirective> usingDirectives, string? namespaceDirective,
     List<string> interfaces, List<string> injections)
 {
+    public string FilePath { get; } = filePath;
     public string? InheritsDirective { get; } = inheritsDirective;
     public List<UsingDirective> UsingDirectives { get; } = usingDirectives;
 

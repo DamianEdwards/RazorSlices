@@ -132,6 +132,7 @@ public class RazorSliceProxyGeneratorTests
         var rootDirectory = Path.GetFullPath("InheritedNamespaceRoot");
         var projectDirectory = Path.Combine(rootDirectory, "App");
         var sharedDirectory = Path.Combine(rootDirectory, "Shared");
+        var disjointDirectory = Path.Combine(rootDirectory, "Disjoint");
         var source = """
             #nullable enable
             namespace RazorSlices
@@ -151,10 +152,13 @@ public class RazorSliceProxyGeneratorTests
             namespace ReviewTemplates
             {
                 internal sealed class Views_Direct : RazorSlices.RazorSlice { }
+                internal sealed class Views_Nested_SideBySide : RazorSlices.RazorSlice { }
+                internal sealed class Views_Nested_Disjoint : RazorSlices.RazorSlice { }
             }
             namespace ReviewTemplates.Nested
             {
                 internal sealed class Views_Nested_Greeting : RazorSlices.RazorSlice { }
+                internal sealed class Views_FlatFromNested : RazorSlices.RazorSlice { }
             }
             namespace ReviewTemplates.My_Area.Deep
             {
@@ -178,19 +182,25 @@ public class RazorSliceProxyGeneratorTests
         var viewImports = new TestText(Path.Combine(sharedDirectory, "_ViewImports.cshtml"), "@namespace ReviewTemplates\n@inherits RazorSlices.RazorSlice");
         var directSlice = new TestText(Path.Combine(sharedDirectory, "Direct.cshtml"), "<p>Direct</p>");
         var nestedSlice = new TestText(Path.Combine(sharedDirectory, "Nested", "Greeting.cshtml"), "<p>Nested</p>");
-        var deepSlice = new TestText(Path.Combine(sharedDirectory, "Deep.cshtml"), "<p>Deep</p>");
-        var explicitSlice = new TestText(Path.Combine(sharedDirectory, "Explicit.cshtml"), "@namespace Custom.Explicit\n<p>Explicit</p>");
+        var sideBySideSlice = new TestText(Path.Combine(sharedDirectory, "SideBySide.cshtml"), "<p>SideBySide</p>");
+        var disjointSlice = new TestText(Path.Combine(disjointDirectory, "Sub", "Disjoint.cshtml"), "<p>Disjoint</p>");
+        var flatFromNestedSlice = new TestText(Path.Combine(sharedDirectory, "Nested", "FlatFromNested.cshtml"), "<p>FlatFromNested</p>");
+        var deepSlice = new TestText(Path.Combine(sharedDirectory, "My-Area", "Deep", "Page.cshtml"), "<p>Deep</p>");
+        var explicitSlice = new TestText(Path.Combine(sharedDirectory, "Nested", "Explicit.cshtml"), "@namespace Custom.Explicit\n<p>Explicit</p>");
 
         var targetPaths = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             [viewImports.Path] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Views/_ViewImports.cshtml")),
             [directSlice.Path] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Views/Direct.cshtml")),
             [nestedSlice.Path] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Views/Nested/Greeting.cshtml")),
+            [sideBySideSlice.Path] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Views/Nested/SideBySide.cshtml")),
+            [disjointSlice.Path] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Views/Nested/Disjoint.cshtml")),
+            [flatFromNestedSlice.Path] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Views/FlatFromNested.cshtml")),
             [deepSlice.Path] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Views/My-Area/Deep/Page.cshtml")),
             [explicitSlice.Path] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("Views/Nested/Explicit.cshtml"))
         };
 
-        ImmutableArray<AdditionalText> texts = [viewImports, directSlice, nestedSlice, deepSlice, explicitSlice];
+        ImmutableArray<AdditionalText> texts = [viewImports, directSlice, nestedSlice, sideBySideSlice, disjointSlice, flatFromNestedSlice, deepSlice, explicitSlice];
         var options = new TestOptionsProvider(projectDirectory, useRecords: false, targetPaths);
         GeneratorDriver driver = CSharpGeneratorDriver.Create(
             [new RazorSliceProxyGenerator().AsSourceGenerator()], texts, optionsProvider: options);
@@ -201,6 +211,9 @@ public class RazorSliceProxyGeneratorTests
         var generated = Assert.Single(driver.GetRunResult().GeneratedTrees).ToString();
         Assert.Contains("new global::ReviewTemplates.Views_Direct()", generated);
         Assert.Contains("new global::ReviewTemplates.Nested.Views_Nested_Greeting()", generated);
+        Assert.Contains("new global::ReviewTemplates.Views_Nested_SideBySide()", generated);
+        Assert.Contains("new global::ReviewTemplates.Views_Nested_Disjoint()", generated);
+        Assert.Contains("new global::ReviewTemplates.Nested.Views_FlatFromNested()", generated);
         Assert.Contains("new global::ReviewTemplates.My_Area.Deep.Views_My_Area_Deep_Page()", generated);
         Assert.Contains("new global::Custom.Explicit.Views_Nested_Explicit()", generated);
         Assert.Empty(output.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error));
